@@ -32,9 +32,9 @@ service cloud.firestore {
 
     // Published catalog collections (publicly readable only when published)
     match /{publicCollection}/{docId} {
-      allow read: if publicCollection in ['exams', 'courses', 'subjects', 'chapters', 'lessons', 'pdfs', 'tests', 'products', 'announcements']
+      allow read: if publicCollection in ['exams', 'courses', 'subjects', 'chapters', 'lessons', 'pdfs', 'tests', 'products', 'coupons', 'announcements']
         && (resource.data.status == 'published' || isAdmin());
-      allow write: if publicCollection in ['exams', 'courses', 'subjects', 'chapters', 'lessons', 'pdfs', 'tests', 'products', 'announcements']
+      allow write: if publicCollection in ['exams', 'courses', 'subjects', 'chapters', 'lessons', 'pdfs', 'tests', 'products', 'coupons', 'announcements']
         && isAdmin();
     }
 

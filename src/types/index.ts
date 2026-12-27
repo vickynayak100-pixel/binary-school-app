@@ -103,9 +103,19 @@ export interface Entitlement {
   productId?: string;
   pdfId?: string;
   resourceId: string;
+  contentType?:
+    | "PDF_ACCESS"
+    | "MOCK_TEST_ACCESS"
+    | "PDF_BUNDLE_ACCESS"
+    | "TEST_SERIES_ACCESS"
+    | "COMBINED_ACCESS";
   category: string;
   orderId?: string;
-  status: "active" | "revoked" | "expired";
+  status: "active" | "revoked" | "expired" | "suspended";
+  startsAt?: string;
+  expiresAt?: string;
+  revokedAt?: string;
+  revokeReason?: string;
   grantedAt: string;
 }
 
@@ -228,13 +238,32 @@ export interface TestAttempt {
 
 export type ProductType = "digital" | "physical";
 export type ProductCategory = "PDF" | "Course" | "Test Series" | "Digital Notes" | "Printed Book" | "Printed Notes";
+export type CatalogProductType =
+  | "PDF"
+  | "MOCK_TEST"
+  | "PDF_BUNDLE"
+  | "TEST_SERIES"
+  | "COMBINED_BUNDLE"
+  | "COURSE_RESERVED"
+  | "DIGITAL_BOOK_RESERVED"
+  | "PHYSICAL_BOOK_RESERVED";
 
 export interface StoreProduct {
   id: string;
   title: string;
+  shortDescription?: string;
   productType: ProductType;
+  catalogType?: CatalogProductType;
   category: ProductCategory;
-  linkedResourceId?: string; // courseId, pdfId, or testId for digital access grant
+  examId?: string;
+  subjectId?: string;
+  chapterId?: string;
+  linkedResourceId?: string; // primary courseId, pdfId, or testId
+  includedPdfIds?: string[];
+  includedTestIds?: string[];
+  accessDurationDays?: number; // 0 or undefined = Lifetime
+  featured?: boolean;
+  displayOrder?: number;
   imageUrl?: string;
   description: string;
   sellingPrice: number;
@@ -242,6 +271,22 @@ export interface StoreProduct {
   stockQuantity: number;
   deliveryCharge: number;
   status: PublishStatus;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface Coupon {
+  id: string;
+  code: string;
+  discountType: "PERCENT" | "FLAT";
+  discountValue: number; // % (1-90) or INR
+  minOrderInr?: number;
+  maxDiscountInr?: number;
+  expiresAt?: string;
+  usageLimit?: number;
+  usedCount: number;
+  status: PublishStatus;
+  createdAt?: string;
 }
 
 export interface CartItem {
@@ -256,7 +301,21 @@ export type OrderStatus =
   | "Shipped"
   | "Delivered"
   | "Cancelled"
-  | "Refunded";
+  | "Refunded"
+  | "CREATED"
+  | "PAYMENT_PENDING"
+  | "PAID"
+  | "FAILED"
+  | "CANCELLED"
+  | "REFUND_PENDING"
+  | "PARTIALLY_REFUNDED"
+  | "REFUNDED";
+
+export type FulfillmentStatus =
+  | "NOT_FULFILLED"
+  | "FULFILLED"
+  | "PARTIALLY_FULFILLED"
+  | "REVOKED";
 
 export interface ShippingAddress {
   recipientName: string;
@@ -275,18 +334,29 @@ export interface Order {
     productType: ProductType;
     category: ProductCategory;
     linkedResourceId?: string;
+    includedPdfIds?: string[];
+    includedTestIds?: string[];
     quantity: number;
     unitPrice: number;
   }[];
   subtotal: number;
+  discountAmount?: number;
+  subtotalMinor?: number;
+  discountMinor?: number;
+  payableMinor?: number;
+  couponCode?: string;
   deliveryCharge: number;
   totalAmount: number;
+  currency?: "INR";
+  paymentProvider?: "razorpay_test" | "razorpay_live" | "google_play_billing" | "demo";
   status: OrderStatus;
+  fulfillmentStatus?: FulfillmentStatus;
   paymentId?: string;
   razorpayOrderId?: string;
   shippingAddress?: ShippingAddress;
   trackingInfo?: string;
   createdAt: string;
+  paidAt?: string;
 }
 
 export interface PaymentRecord {
@@ -294,8 +364,9 @@ export interface PaymentRecord {
   orderId: string;
   userId: string;
   amount: number;
+  amountMinor?: number;
   currency: "INR";
-  provider: "razorpay";
+  provider: "razorpay" | "google_play_billing";
   mode: "test" | "live";
   status: "created" | "captured" | "failed" | "refunded";
   razorpayPaymentId?: string;

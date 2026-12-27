@@ -34,6 +34,7 @@ import type {
   AppSettings,
   CartItem,
   Chapter,
+  Coupon,
   Course,
   Entitlement,
   Exam,
@@ -64,6 +65,7 @@ interface PlatformState {
   tests: MockTest[];
   questions: Question[];
   products: StoreProduct[];
+  coupons: Coupon[];
   announcements: Announcement[];
   students: UserProfile[];
   orders: Order[];
@@ -83,6 +85,16 @@ const DEFAULT_STATE: PlatformState = {
   tests: INITIAL_TESTS,
   questions: INITIAL_QUESTIONS,
   products: INITIAL_PRODUCTS,
+  coupons: [
+    {
+      id: "cpn-demo-10",
+      code: "BINARY10",
+      discountType: "PERCENT",
+      discountValue: 10,
+      usedCount: 0,
+      status: "published",
+    },
+  ],
   announcements: INITIAL_ANNOUNCEMENTS,
   students: INITIAL_STUDENTS,
   orders: INITIAL_ORDERS,
@@ -134,6 +146,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         tests: [],
         questions: [],
         products: [],
+        coupons: [],
         announcements: [],
         students: [],
         orders: [],

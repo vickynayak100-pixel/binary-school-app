@@ -12,11 +12,11 @@ const admin = require("firebase-admin");
 const Razorpay = require("razorpay");
 
 const {
-  computeAuthoritativeAmountPaise,
-  verifyRazorpayPaymentSignature,
+  calculateOfficialOrderMinor,
   verifyRazorpayWebhookSignature,
-  shouldGrantEntitlement,
+  buildEntitlementsForProduct,
 } = require("./lib/paymentLogic");
+const { getPaymentProvider } = require("./lib/paymentProvider");
 const {
   sanitizeQuestionsForStudent,
   gradeMockTestAttempt,
@@ -307,18 +307,18 @@ exports.submitMockTest = onCall(async (request) => {
 });
 
 /**
- * 4. Create Razorpay Order (Single-product authoritative INR checkout)
+ * 4. Create Razorpay Order (Authoritative INR minor-unit pricing + optional coupon)
  */
 exports.createRazorpayOrder = onCall(
   { secrets: [RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET] },
   async (request) => {
     const auth = requireAuth(request);
-    const { productId } = request.data || {};
+    const { productId, couponCode } = request.data || {};
     if (!productId) throw new HttpsError("invalid-argument", "productId is required.");
 
     const prodSnap = await db.collection("products").doc(productId).get();
     if (!prodSnap.exists) throw new HttpsError("not-found", "Product not found.");
-    const product = prodSnap.data();
+    const product = { id: prodSnap.id, ...prodSnap.data() };
 
     if (product.linkedResourceId) {
       const alreadyOwned = await hasActiveEntitlement(auth.uid, product.linkedResourceId);
@@ -327,21 +327,33 @@ exports.createRazorpayOrder = onCall(
       }
     }
 
-    const amountPaise = computeAuthoritativeAmountPaise(product);
-    const razorpay = new Razorpay({
-      key_id: RAZORPAY_KEY_ID.value(),
-      key_secret: RAZORPAY_KEY_SECRET.value(),
+    let coupon = null;
+    if (couponCode && String(couponCode).trim()) {
+      const code = String(couponCode).trim().toUpperCase();
+      const cSnap = await db.collection("coupons").where("code", "==", code).limit(1).get();
+      if (cSnap.empty) throw new HttpsError("not-found", "Invalid coupon code.");
+      coupon = { id: cSnap.docs[0].id, ...cSnap.docs[0].data() };
+    }
+
+    const { subtotalMinor, discountMinor, payableMinor } = calculateOfficialOrderMinor(
+      product,
+      coupon
+    );
+
+    const provider = getPaymentProvider("razorpay_test", {
+      keyId: RAZORPAY_KEY_ID.value(),
+      keySecret: RAZORPAY_KEY_SECRET.value(),
     });
 
     const orderDocRef = db.collection("orders").doc();
-    const rzpOrder = await razorpay.orders.create({
-      amount: amountPaise,
+    const providerOrder = await provider.createProviderOrder({
+      amountMinor: payableMinor,
       currency: "INR",
       receipt: orderDocRef.id,
       notes: {
         userId: auth.uid,
         productId,
-        linkedResourceId: product.linkedResourceId || "",
+        couponId: coupon ? coupon.id : "",
       },
     });
 
@@ -352,65 +364,86 @@ exports.createRazorpayOrder = onCall(
       productId,
       productTitle: product.title,
       category: product.category,
-      linkedResourceId: product.linkedResourceId || null,
-      amount: Math.round(amountPaise / 100),
-      amountPaise,
+      productSnapshot: product,
+      subtotalMinor,
+      discountMinor,
+      payableMinor,
+      amount: Math.round(payableMinor / 100),
+      couponId: coupon ? coupon.id : null,
+      couponCode: coupon ? coupon.code : null,
       currency: "INR",
-      status: "created",
-      razorpayOrderId: rzpOrder.id,
+      paymentProvider: provider.providerName,
+      status: "PAYMENT_PENDING",
+      fulfillmentStatus: "NOT_FULFILLED",
+      razorpayOrderId: providerOrder.providerOrderId,
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     });
 
     return {
       orderId: orderDocRef.id,
-      razorpayOrderId: rzpOrder.id,
-      amountPaise,
+      razorpayOrderId: providerOrder.providerOrderId,
+      amountPaise: payableMinor,
       currency: "INR",
-      keyId: RAZORPAY_KEY_ID.value(),
+      keyId: providerOrder.publicKeyId,
     };
   }
 );
 
 /**
- * 5. Verify Razorpay Payment Signature & Grant Entitlement Idempotently
+ * 5. Verify Razorpay Payment Signature + Provider Captured Status & Grant Bundle Entitlements
  */
 exports.verifyRazorpayPayment = onCall(
-  { secrets: [RAZORPAY_KEY_SECRET] },
+  { secrets: [RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET] },
   async (request) => {
     const auth = requireAuth(request);
-    const { orderId, razorpayOrderId, razorpayPaymentId, razorpaySignature } = request.data || {};
-
-    const valid = verifyRazorpayPaymentSignature({
-      razorpayOrderId,
-      razorpayPaymentId,
-      razorpaySignature,
-      keySecret: RAZORPAY_KEY_SECRET.value(),
-    });
-
-    if (!valid) {
-      throw new HttpsError("permission-denied", "Invalid Razorpay payment signature.");
+    const { orderId, razorpayPaymentId, razorpaySignature } = request.data || {};
+    if (!orderId || !razorpayPaymentId || !razorpaySignature) {
+      throw new HttpsError("invalid-argument", "Missing payment verification fields.");
     }
 
     const orderRef = db.collection("orders").doc(orderId);
+    const orderSnapPre = await orderRef.get();
+    if (!orderSnapPre.exists) throw new HttpsError("not-found", "Order not found.");
+    const preOrder = orderSnapPre.data();
+
+    if (preOrder.userId !== auth.uid) {
+      throw new HttpsError("permission-denied", "Order ownership mismatch.");
+    }
+
+    const provider = getPaymentProvider("razorpay_test", {
+      keyId: RAZORPAY_KEY_ID.value(),
+      keySecret: RAZORPAY_KEY_SECRET.value(),
+    });
+
+    // Verify using STORED razorpayOrderId (never client-supplied)
+    const sigValid = provider.verifyClientPayment({
+      storedProviderOrderId: preOrder.razorpayOrderId,
+      providerPaymentId: razorpayPaymentId,
+      signature: razorpaySignature,
+    });
+    if (!sigValid) {
+      throw new HttpsError("permission-denied", "Invalid Razorpay payment signature.");
+    }
+
+    // Confirm actual captured payment status with Razorpay API
+    const rzpPayment = await provider.fetchPaymentStatus(razorpayPaymentId);
+    if (!rzpPayment || rzpPayment.status !== "captured" || Number(rzpPayment.amount) !== Number(preOrder.payableMinor)) {
+      throw new HttpsError("failed-precondition", "Payment is not captured or amount mismatch.");
+    }
+
     await db.runTransaction(async (tx) => {
       const orderSnap = await tx.get(orderRef);
-      if (!orderSnap.exists) throw new HttpsError("not-found", "Order not found.");
       const order = orderSnap.data();
-
-      if (order.userId !== auth.uid) {
-        throw new HttpsError("permission-denied", "Order ownership mismatch.");
-      }
-      if (order.razorpayOrderId !== razorpayOrderId) {
-        throw new HttpsError("invalid-argument", "Razorpay Order ID mismatch.");
-      }
-      if (order.status === "paid") {
+      if (order.status === "PAID" || order.status === "paid") {
         return; // Idempotent
       }
 
       tx.update(orderRef, {
-        status: "paid",
+        status: "PAID",
+        fulfillmentStatus: "FULFILLED",
         razorpayPaymentId,
+        paidAt: admin.firestore.FieldValue.serverTimestamp(),
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       });
 
@@ -420,26 +453,27 @@ exports.verifyRazorpayPayment = onCall(
         orderId,
         userId: auth.uid,
         amount: order.amount,
+        amountMinor: order.payableMinor,
         currency: "INR",
         provider: "razorpay",
         status: "captured",
-        razorpayOrderId,
+        razorpayOrderId: order.razorpayOrderId,
         razorpayPaymentId,
         createdAt: admin.firestore.FieldValue.serverTimestamp(),
       });
 
-      if (order.linkedResourceId) {
-        const entId = `${auth.uid}_${order.linkedResourceId}`;
-        const entRef = db.collection("entitlements").doc(entId);
-        tx.set(entRef, {
-          id: entId,
-          userId: auth.uid,
-          resourceId: order.linkedResourceId,
+      const entitlements = buildEntitlementsForProduct(
+        auth.uid,
+        order.productSnapshot || {
+          id: order.productId,
           category: order.category,
-          orderId,
-          status: "active",
-          grantedAt: admin.firestore.FieldValue.serverTimestamp(),
-        });
+          linkedResourceId: order.linkedResourceId,
+        },
+        orderId
+      );
+
+      for (const ent of entitlements) {
+        tx.set(db.collection("entitlements").doc(ent.id), ent, { merge: true });
       }
     });
 
@@ -448,7 +482,7 @@ exports.verifyRazorpayPayment = onCall(
 );
 
 /**
- * 6. Razorpay Webhook Handler (payment.captured, payment.failed, refund.processed)
+ * 6. Razorpay Webhook Handler (payment.captured, order.paid, payment.failed, refund.processed)
  */
 exports.razorpayWebhook = onRequest(
   { secrets: [RAZORPAY_WEBHOOK_SECRET] },
@@ -479,40 +513,47 @@ exports.razorpayWebhook = onRequest(
         const orderDoc = ordersSnap.docs[0];
         const order = orderDoc.data();
 
-        if (event === "payment.captured" && order.status !== "paid") {
-          await orderDoc.ref.update({
-            status: "paid",
-            razorpayPaymentId: paymentEntity.id,
-            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-          });
-          if (order.linkedResourceId) {
-            const existing = await hasActiveEntitlement(order.userId, order.linkedResourceId);
-            if (shouldGrantEntitlement(existing ? [{ userId: order.userId, resourceId: order.linkedResourceId, status: "active" }] : [], order.userId, order.linkedResourceId)) {
-              const entId = `${order.userId}_${order.linkedResourceId}`;
-              await db.collection("entitlements").doc(entId).set({
-                id: entId,
-                userId: order.userId,
-                resourceId: order.linkedResourceId,
+        if ((event === "payment.captured" || event === "order.paid") && order.status !== "PAID" && order.status !== "paid") {
+          if (Number(paymentEntity.amount) === Number(order.payableMinor) && paymentEntity.currency === "INR") {
+            await orderDoc.ref.update({
+              status: "PAID",
+              fulfillmentStatus: "FULFILLED",
+              razorpayPaymentId: paymentEntity.id,
+              paidAt: admin.firestore.FieldValue.serverTimestamp(),
+              updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            });
+
+            const entitlements = buildEntitlementsForProduct(
+              order.userId,
+              order.productSnapshot || {
+                id: order.productId,
                 category: order.category,
-                orderId: order.id,
-                status: "active",
-                grantedAt: admin.firestore.FieldValue.serverTimestamp(),
-              });
+                linkedResourceId: order.linkedResourceId,
+              },
+              order.id
+            );
+            for (const ent of entitlements) {
+              await db.collection("entitlements").doc(ent.id).set(ent, { merge: true });
             }
           }
-        } else if (event === "payment.failed" && order.status !== "paid") {
+        } else if (event === "payment.failed" && order.status !== "PAID" && order.status !== "paid") {
           await orderDoc.ref.update({
-            status: "failed",
+            status: "FAILED",
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
           });
         } else if (event === "refund.processed") {
           await orderDoc.ref.update({
-            status: "refunded",
+            status: "REFUNDED",
+            fulfillmentStatus: "REVOKED",
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
           });
-          if (order.linkedResourceId) {
-            const entId = `${order.userId}_${order.linkedResourceId}`;
-            await db.collection("entitlements").doc(entId).update({ status: "revoked" });
+          const entSnap = await db.collection("entitlements").where("orderId", "==", order.id).get();
+          for (const d of entSnap.docs) {
+            await d.ref.update({
+              status: "revoked",
+              revokedAt: new Date().toISOString(),
+              revokeReason: "Payment refunded",
+            });
           }
         }
       }

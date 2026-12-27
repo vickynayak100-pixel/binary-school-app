@@ -18,10 +18,12 @@ import type { Course, MockTest, PdfDocument, StoreProduct, UserProfile } from ".
 
 const require = createRequire(import.meta.url);
 const {
+  calculateOfficialOrderMinor,
   computeAuthoritativeAmountPaise,
   verifyRazorpayPaymentSignature,
   verifyRazorpayWebhookSignature,
   shouldGrantEntitlement,
+  buildEntitlementsForProduct,
 } = require("../functions/lib/paymentLogic.js");
 const {
   sanitizeQuestionsForStudent,
@@ -124,6 +126,34 @@ describe("Server-Side Razorpay Security & Entitlements", () => {
     const existing = [{ userId: "stu-1", resourceId: "pdf-03", status: "active" }];
     expect(shouldGrantEntitlement(existing, "stu-1", "pdf-03")).toBe(false);
     expect(shouldGrantEntitlement(existing, "stu-1", "pdf-04")).toBe(true);
+  });
+
+  it("calculates integer minor-unit coupon discounts and blocks reserved product types", () => {
+    const prod = { id: "prod-1", status: "published", sellingPrice: 100 };
+    const coupon = { status: "published", discountType: "PERCENT", discountValue: 20, usedCount: 0 };
+    const res = calculateOfficialOrderMinor(prod, coupon);
+    expect(res.subtotalMinor).toBe(10000);
+    expect(res.discountMinor).toBe(2000);
+    expect(res.payableMinor).toBe(8000);
+
+    expect(() =>
+      calculateOfficialOrderMinor({ status: "published", catalogType: "COURSE_RESERVED", sellingPrice: 499 }, null)
+    ).toThrow();
+  });
+
+  it("expands combined PDF + Mock Test bundle into individual active entitlements", () => {
+    const bundle = {
+      id: "prod-bundle",
+      category: "PDF",
+      includedPdfIds: ["pdf-01", "pdf-02"],
+      includedTestIds: ["test-01"],
+      accessDurationDays: 30,
+    };
+    const ents = buildEntitlementsForProduct("stu-1", bundle, "ORD-500");
+    expect(ents.length).toBe(3);
+    expect(ents.map((e: { resourceId: string }) => e.resourceId)).toEqual(["pdf-01", "pdf-02", "test-01"]);
+    expect(ents[0].status).toBe("active");
+    expect(ents[0].expiresAt).not.toBeNull();
   });
 });
 
