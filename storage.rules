@@ -5,17 +5,29 @@ service firebase.storage {
       return request.auth != null && request.auth.token.admin == true;
     }
 
-    // Public thumbnails and free PDFs
-    match /public/{allPaths=**} {
+    // Public thumbnails (images only, max 5 MB)
+    match /public/thumbnails/{imageFile} {
       allow read: if true;
-      allow write: if isAdmin() && request.resource.size < 25 * 1024 * 1024;
+      allow write: if isAdmin()
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
     }
 
-    // Private paid PDFs: NEVER readable directly by clients.
+    // Public free PDFs (PDF only, max 25 MB)
+    match /public/pdfs/{pdfFile} {
+      allow read: if true;
+      allow write: if isAdmin()
+        && request.resource.size < 25 * 1024 * 1024
+        && request.resource.contentType == 'application/pdf';
+    }
+
+    // Private paid PDFs: NEVER readable directly by students/public.
     // Delivered only via authenticated Cloud Function (getAuthorizedPdfUrl) after entitlement verification.
     match /private/pdfs/{pdfFile} {
       allow read: if isAdmin();
-      allow write: if isAdmin() && request.resource.size < 50 * 1024 * 1024;
+      allow write: if isAdmin()
+        && request.resource.size < 50 * 1024 * 1024
+        && request.resource.contentType == 'application/pdf';
     }
   }
 }

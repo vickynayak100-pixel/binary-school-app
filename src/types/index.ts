@@ -22,7 +22,10 @@ export interface Exam {
   name: string;
   description: string;
   imageUrl?: string;
+  displayOrder?: number;
   status: PublishStatus;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface Course {
@@ -35,24 +38,31 @@ export interface Course {
   price: number; // INR
   status: PublishStatus;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface Subject {
   id: string;
+  examId?: string;
   courseId: string;
   name: string;
   description: string;
   displayOrder: number;
   status: PublishStatus;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface Chapter {
   id: string;
+  examId?: string;
   subjectId: string;
   name: string;
   description: string;
   displayOrder: number;
   status: PublishStatus;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface Lesson {
@@ -76,11 +86,27 @@ export interface PdfDocument {
   title: string;
   description: string;
   thumbnailUrl?: string;
-  storagePath: string; // Private path for paid PDFs; public sample URL for free
+  storagePath: string; // Private path for paid PDFs; public path/URL for free
+  fileName?: string;
+  fileSizeBytes?: number;
   isFree: boolean;
   price: number;
+  currency?: "INR";
   status: PublishStatus;
   createdAt: string;
+  updatedAt?: string;
+}
+
+export interface Entitlement {
+  id: string;
+  userId: string;
+  productId?: string;
+  pdfId?: string;
+  resourceId: string;
+  category: string;
+  orderId?: string;
+  status: "active" | "revoked" | "expired";
+  grantedAt: string;
 }
 
 export interface MockTest {
@@ -222,4 +248,5 @@ export interface AppSettings {
   razorpayKeyId: string;
   supportEmail: string;
   maintenanceMode: boolean;
+  maxPdfSizeMb?: number;
 }

@@ -1,6 +1,8 @@
 import React, { useState } from "react";
+import { getDownloadURL, ref, uploadBytesResumable } from "firebase/storage";
 import { Edit2, Plus, Search, Trash2 } from "lucide-react";
 import { useAppData } from "../../context/AppDataContext";
+import { isFirebaseConfigured, storage } from "../../lib/firebase";
 import type { PublishStatus } from "../../types";
 
 export type ManagedEntityType =
@@ -27,6 +29,8 @@ export const AdminEntityManager: React.FC<{ entity: ManagedEntityType }> = ({ en
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [editingItem, setEditingItem] = useState<Record<string, unknown> | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const items = (data[entity] as unknown as Record<string, unknown>[]) || [];
@@ -37,6 +41,8 @@ export const AdminEntityManager: React.FC<{ entity: ManagedEntityType }> = ({ en
         return [
           { key: "name", label: "Exam Name", type: "text" },
           { key: "description", label: "Description", type: "textarea" },
+          { key: "imageUrl", label: "Thumbnail URL (optional)", type: "text" },
+          { key: "displayOrder", label: "Display Order", type: "number" },
           { key: "status", label: "Status", type: "select", options: statusOpts() },
         ];
       case "courses":
@@ -51,6 +57,7 @@ export const AdminEntityManager: React.FC<{ entity: ManagedEntityType }> = ({ en
       case "subjects":
         return [
           { key: "name", label: "Subject Name", type: "text" },
+          { key: "examId", label: "Parent Exam", type: "select", options: data.exams.map((e) => ({ value: e.id, label: e.name })) },
           { key: "courseId", label: "Parent Course", type: "select", options: data.courses.map((c) => ({ value: c.id, label: c.title })) },
           { key: "description", label: "Description", type: "textarea" },
           { key: "displayOrder", label: "Display Order", type: "number" },
@@ -59,6 +66,7 @@ export const AdminEntityManager: React.FC<{ entity: ManagedEntityType }> = ({ en
       case "chapters":
         return [
           { key: "name", label: "Chapter Name", type: "text" },
+          { key: "examId", label: "Exam", type: "select", options: data.exams.map((e) => ({ value: e.id, label: e.name })) },
           { key: "subjectId", label: "Parent Subject", type: "select", options: data.subjects.map((s) => ({ value: s.id, label: s.name })) },
           { key: "description", label: "Description", type: "textarea" },
           { key: "displayOrder", label: "Display Order", type: "number" },
@@ -80,7 +88,9 @@ export const AdminEntityManager: React.FC<{ entity: ManagedEntityType }> = ({ en
           { key: "title", label: "PDF Title", type: "text" },
           { key: "examId", label: "Exam", type: "select", options: data.exams.map((e) => ({ value: e.id, label: e.name })) },
           { key: "subjectId", label: "Subject", type: "select", options: data.subjects.map((s) => ({ value: s.id, label: s.name })) },
+          { key: "chapterId", label: "Chapter", type: "select", options: data.chapters.map((c) => ({ value: c.id, label: c.name })) },
           { key: "storagePath", label: "Storage Path / Public URL (Private for paid)", type: "text" },
+          { key: "thumbnailUrl", label: "Thumbnail URL (optional)", type: "text" },
           { key: "description", label: "Description", type: "textarea" },
           { key: "isFree", label: "Free PDF?", type: "boolean" },
           { key: "price", label: "Price (INR)", type: "number" },
@@ -131,6 +141,8 @@ export const AdminEntityManager: React.FC<{ entity: ManagedEntityType }> = ({ en
 
   const startNew = () => {
     setFormError(null);
+    setUploadProgress(null);
+    setUploadStatus(null);
     const blank: Record<string, unknown> = {
       id: `${entity.slice(0, 3)}-${Date.now()}`,
       status: "draft",
@@ -152,6 +164,17 @@ export const AdminEntityManager: React.FC<{ entity: ManagedEntityType }> = ({ en
     const primaryLabel = String(editingItem.title || editingItem.name || "").trim();
     if (!primaryLabel) {
       setFormError("Please enter a valid title or name before saving.");
+      return;
+    }
+    if ((entity === "pdfs" || entity === "courses" || entity === "tests") && editingItem.isFree === false) {
+      const price = Number(editingItem.price);
+      if (!Number.isFinite(price) || price <= 0) {
+        setFormError("Paid items must have a valid price greater than ₹0.");
+        return;
+      }
+    }
+    if (entity === "pdfs" && !String(editingItem.storagePath || "").trim()) {
+      setFormError("Please upload a PDF file or provide a valid storage path.");
       return;
     }
     setFormError(null);
@@ -209,31 +232,102 @@ export const AdminEntityManager: React.FC<{ entity: ManagedEntityType }> = ({ en
             </div>
           )}
           {entity === "pdfs" && (
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-300">
-                Select PDF File (uploads to Firebase Storage when configured)
-              </label>
-              <input
-                type="file"
-                accept="application/pdf"
-                onChange={async (e) => {
-                  const file = e.target.files?.[0];
-                  if (!file) return;
-                  const folder = editingItem.isFree ? "public/pdfs" : "private/pdfs";
-                  const path = `${folder}/${Date.now()}_${file.name}`;
-                  try {
-                    const { isFirebaseConfigured, storage } = await import("../../lib/firebase");
-                    if (isFirebaseConfigured && storage) {
-                      const { ref, uploadBytes } = await import("firebase/storage");
-                      await uploadBytes(ref(storage, path), file);
+            <div className="space-y-3 rounded-xl border border-slate-800 bg-[#060D1A] p-3">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  Select PDF File (Max {data.settings.maxPdfSizeMb || 25} MB)
+                </label>
+                <input
+                  type="file"
+                  accept="application/pdf"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    setFormError(null);
+
+                    if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
+                      setFormError("Only valid PDF files (.pdf) are allowed.");
+                      return;
                     }
-                    setEditingItem({ ...editingItem, storagePath: path });
-                  } catch (err) {
-                    setFormError(err instanceof Error ? err.message : "PDF upload failed.");
-                  }
-                }}
-                className="block w-full text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-[#2563EB] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white"
-              />
+                    const maxBytes = (data.settings.maxPdfSizeMb || 25) * 1024 * 1024;
+                    if (file.size > maxBytes) {
+                      setFormError(`PDF exceeds ${data.settings.maxPdfSizeMb || 25} MB limit.`);
+                      return;
+                    }
+
+                    const folder = editingItem.isFree ? "public/pdfs" : "private/pdfs";
+                    const path = `${folder}/${Date.now()}_${file.name}`;
+
+                    if (!isFirebaseConfigured || !storage) {
+                      setUploadProgress(null);
+                      setUploadStatus("Demo Mode: Firebase Storage not configured — saved local path only.");
+                      setEditingItem({
+                        ...editingItem,
+                        storagePath: path,
+                        fileName: file.name,
+                        fileSizeBytes: file.size,
+                      });
+                      return;
+                    }
+
+                    setUploadProgress(0);
+                    setUploadStatus(`Uploading ${file.name}...`);
+                    const task = uploadBytesResumable(ref(storage, path), file, {
+                      contentType: "application/pdf",
+                    });
+                    task.on(
+                      "state_changed",
+                      (snap) => {
+                        const pct = Math.round((snap.bytesTransferred / snap.totalBytes) * 100);
+                        setUploadProgress(pct);
+                      },
+                      (err) => {
+                        setUploadProgress(null);
+                        setUploadStatus("Upload failed.");
+                        setFormError(err.message || "Firebase Storage upload failed.");
+                      },
+                      async () => {
+                        setUploadProgress(100);
+                        setUploadStatus("Uploaded to Firebase Storage.");
+                        const finalPath = editingItem.isFree
+                          ? await getDownloadURL(task.snapshot.ref)
+                          : path;
+                        setEditingItem((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                storagePath: finalPath,
+                                fileName: file.name,
+                                fileSizeBytes: file.size,
+                              }
+                            : prev
+                        );
+                      }
+                    );
+                  }}
+                  className="block w-full text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-[#2563EB] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white"
+                />
+              </div>
+
+              {editingItem.fileName ? (
+                <div className="text-[11px] text-slate-400">
+                  File: <strong className="text-white">{String(editingItem.fileName)}</strong>{" "}
+                  ({((Number(editingItem.fileSizeBytes || 0)) / 1024).toFixed(1)} KB)
+                </div>
+              ) : null}
+
+              {uploadProgress !== null && (
+                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className="h-full bg-[#2563EB] transition-all"
+                    style={{ width: `${uploadProgress}%` }}
+                  />
+                </div>
+              )}
+
+              {uploadStatus && (
+                <div className="text-[11px] font-medium text-amber-300">{uploadStatus}</div>
+              )}
             </div>
           )}
           {fields.map((f) => (

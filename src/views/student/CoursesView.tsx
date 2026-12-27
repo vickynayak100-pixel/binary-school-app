@@ -12,7 +12,9 @@ import {
 } from "lucide-react";
 import { useAppData } from "../../context/AppDataContext";
 import { useAuth } from "../../context/AuthContext";
+import { httpsCallable } from "firebase/functions";
 import { canAccessCourse, canAccessLesson, canDownloadPdf } from "../../lib/authGuard";
+import { functions, isFirebaseConfigured } from "../../lib/firebase";
 
 interface CoursesViewProps {
   selectedCourseId: string | null;
@@ -28,17 +30,34 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
   onGoToStore,
 }) => {
   const { user } = useAuth();
-  const { exams, courses, subjects, chapters, lessons, pdfs, markLessonComplete } = useAppData();
+  const {
+    exams,
+    courses,
+    subjects,
+    chapters,
+    lessons,
+    pdfs,
+    entitlements,
+    loadingData,
+    dataError,
+    refreshData,
+    markLessonComplete,
+  } = useAppData();
 
   const [sectionTab, setSectionTab] = useState<"courses" | "pdfs">("courses");
   const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null);
   const [selectedChapterId, setSelectedChapterId] = useState<string | null>(null);
   const [pdfSearch, setPdfSearch] = useState("");
+  const [pdfFilterExam, setPdfFilterExam] = useState("all");
   const [pdfFilterSubject, setPdfFilterSubject] = useState("all");
+  const [pdfFilterChapter, setPdfFilterChapter] = useState("all");
+  const [pdfFilterType, setPdfFilterType] = useState<"all" | "free" | "paid" | "mine">("all");
   const [previewPdfTitle, setPreviewPdfTitle] = useState<string | null>(null);
+  const [pdfAccessError, setPdfAccessError] = useState<string | null>(null);
 
   const publishedCourses = courses.filter((c) => c.status === "published");
   const publishedSubjects = subjects.filter((s) => s.status === "published");
+  const publishedChapters = chapters.filter((ch) => ch.status === "published");
   const publishedPdfs = pdfs.filter((p) => p.status === "published");
 
   // Course Detail -> Subject -> Chapter -> Lesson view
@@ -264,14 +283,64 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
   }
 
   // Top-level Courses + PDF Library switcher
-  const filteredPdfs = publishedPdfs.filter((p) => {
-    if (pdfFilterSubject !== "all" && p.subjectId !== pdfFilterSubject) return false;
-    if (pdfSearch.trim() && !p.title.toLowerCase().includes(pdfSearch.toLowerCase())) return false;
-    return true;
-  });
+  const hasPdfEntitlement = (pdfId: string) =>
+    Boolean(
+      entitlements.some((e) => e.status === "active" && (e.pdfId === pdfId || e.resourceId === pdfId)) ||
+        user?.purchasedPdfIds.includes(pdfId)
+    );
+
+  const filteredPdfs = publishedPdfs
+    .filter((p) => {
+      if (pdfFilterExam !== "all" && p.examId !== pdfFilterExam) return false;
+      if (pdfFilterSubject !== "all" && p.subjectId !== pdfFilterSubject) return false;
+      if (pdfFilterChapter !== "all" && p.chapterId !== pdfFilterChapter) return false;
+      if (pdfFilterType === "free" && !p.isFree) return false;
+      if (pdfFilterType === "paid" && p.isFree) return false;
+      if (pdfFilterType === "mine" && !hasPdfEntitlement(p.id)) return false;
+      if (pdfSearch.trim() && !p.title.toLowerCase().includes(pdfSearch.toLowerCase())) return false;
+      return true;
+    })
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  const handleOpenAuthorizedPdf = async (pdf: (typeof publishedPdfs)[number]) => {
+    setPdfAccessError(null);
+    if (isFirebaseConfigured && functions && !pdf.isFree) {
+      try {
+        const call = httpsCallable<{ pdfId: string }, { url: string }>(
+          functions,
+          "getAuthorizedPdfUrl"
+        );
+        const res = await call({ pdfId: pdf.id });
+        window.open(res.data.url, "_blank", "noopener,noreferrer");
+        return;
+      } catch (err) {
+        setPdfAccessError(err instanceof Error ? err.message : "Unauthorized PDF access.");
+        return;
+      }
+    }
+    if (pdf.storagePath.startsWith("http")) {
+      window.open(pdf.storagePath, "_blank", "noopener,noreferrer");
+    } else {
+      setPreviewPdfTitle(pdf.title);
+    }
+  };
 
   return (
     <div className="space-y-4">
+      {loadingData && (
+        <div className="rounded-xl border border-slate-800 bg-[#0B1324] p-3 text-center text-xs text-slate-400">
+          Loading latest courses and PDFs...
+        </div>
+      )}
+      {dataError && (
+        <div className="flex items-center justify-between rounded-xl border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-300">
+          <span>{dataError}</span>
+          <button onClick={refreshData} className="font-semibold underline">
+            Retry
+          </button>
+        </div>
+      )}
+
       <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-800 bg-[#0B1324] p-1">
         <button
           onClick={() => setSectionTab("courses")}
@@ -293,41 +362,47 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
 
       {sectionTab === "courses" ? (
         <div className="space-y-3">
-          {publishedCourses.map((c) => {
-            const examName = exams.find((e) => e.id === c.examId)?.name || "CS Exam";
-            const subCount = publishedSubjects.filter((s) => s.courseId === c.id).length;
-            return (
-              <button
-                key={c.id}
-                onClick={() => onSelectCourse(c.id)}
-                className="flex w-full flex-col gap-2 rounded-2xl border border-slate-800 bg-[#0B1324] p-4 text-left hover:border-[#2563EB]"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-300">
-                    {examName}
-                  </span>
-                  <span
-                    className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                      c.isFree ? "bg-emerald-500/15 text-emerald-400" : "bg-[#D4AF37]/15 text-[#D4AF37]"
-                    }`}
-                  >
-                    {c.isFree ? "FREE" : `₹${c.price}`}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <BookOpen className="h-4 w-4 shrink-0 text-[#2563EB]" />
-                  <span className="text-sm font-bold text-white">{c.title}</span>
-                </div>
-                <p className="text-xs text-slate-400">{c.description}</p>
-                <div className="flex items-center justify-between border-t border-slate-800 pt-2 text-xs text-slate-400">
-                  <span>{subCount} Subjects</span>
-                  <span className="inline-flex items-center gap-1 font-semibold text-blue-400">
-                    Continue Learning <ChevronRight className="h-3.5 w-3.5" />
-                  </span>
-                </div>
-              </button>
-            );
-          })}
+          {publishedCourses.length === 0 ? (
+            <div className="rounded-xl border border-slate-800 bg-[#0B1324] p-6 text-center text-xs text-slate-400">
+              No published courses available yet.
+            </div>
+          ) : (
+            publishedCourses.map((c) => {
+              const examName = exams.find((e) => e.id === c.examId)?.name || "CS Exam";
+              const subCount = publishedSubjects.filter((s) => s.courseId === c.id).length;
+              return (
+                <button
+                  key={c.id}
+                  onClick={() => onSelectCourse(c.id)}
+                  className="flex w-full flex-col gap-2 rounded-2xl border border-slate-800 bg-[#0B1324] p-4 text-left hover:border-[#2563EB]"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-300">
+                      {examName}
+                    </span>
+                    <span
+                      className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                        c.isFree ? "bg-emerald-500/15 text-emerald-400" : "bg-[#D4AF37]/15 text-[#D4AF37]"
+                      }`}
+                    >
+                      {c.isFree ? "FREE" : `₹${c.price}`}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <BookOpen className="h-4 w-4 shrink-0 text-[#2563EB]" />
+                    <span className="text-sm font-bold text-white">{c.title}</span>
+                  </div>
+                  <p className="text-xs text-slate-400">{c.description}</p>
+                  <div className="flex items-center justify-between border-t border-slate-800 pt-2 text-xs text-slate-400">
+                    <span>{subCount} Subjects</span>
+                    <span className="inline-flex items-center gap-1 font-semibold text-blue-400">
+                      Continue Learning <ChevronRight className="h-3.5 w-3.5" />
+                    </span>
+                  </div>
+                </button>
+              );
+            })
+          )}
         </div>
       ) : (
         <div className="space-y-3">
@@ -337,78 +412,135 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
               type="text"
               value={pdfSearch}
               onChange={(e) => setPdfSearch(e.target.value)}
-              placeholder="Search PDFs..."
+              placeholder="Search PDFs by title..."
               className="min-h-[42px] w-full rounded-xl border border-slate-800 bg-[#0B1324] pl-9 pr-3 text-sm text-white focus:border-[#2563EB] focus:outline-none"
             />
           </div>
 
-          <select
-            value={pdfFilterSubject}
-            onChange={(e) => setPdfFilterSubject(e.target.value)}
-            className="min-h-[42px] w-full rounded-xl border border-slate-800 bg-[#0B1324] px-3 text-xs text-slate-200 focus:border-[#2563EB] focus:outline-none"
-          >
-            <option value="all">All Subjects</option>
-            {publishedSubjects.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
+          <div className="grid grid-cols-2 gap-2">
+            <select
+              value={pdfFilterExam}
+              onChange={(e) => setPdfFilterExam(e.target.value)}
+              className="min-h-[38px] rounded-xl border border-slate-800 bg-[#0B1324] px-2.5 text-xs text-slate-200"
+            >
+              <option value="all">All Exams</option>
+              {exams.filter((e) => e.status === "published").map((ex) => (
+                <option key={ex.id} value={ex.id}>{ex.name}</option>
+              ))}
+            </select>
+            <select
+              value={pdfFilterSubject}
+              onChange={(e) => setPdfFilterSubject(e.target.value)}
+              className="min-h-[38px] rounded-xl border border-slate-800 bg-[#0B1324] px-2.5 text-xs text-slate-200"
+            >
+              <option value="all">All Subjects</option>
+              {publishedSubjects.map((s) => (
+                <option key={s.id} value={s.id}>{s.name}</option>
+              ))}
+            </select>
+            <select
+              value={pdfFilterChapter}
+              onChange={(e) => setPdfFilterChapter(e.target.value)}
+              className="min-h-[38px] rounded-xl border border-slate-800 bg-[#0B1324] px-2.5 text-xs text-slate-200"
+            >
+              <option value="all">All Chapters</option>
+              {publishedChapters.map((ch) => (
+                <option key={ch.id} value={ch.id}>{ch.name}</option>
+              ))}
+            </select>
+            <select
+              value={pdfFilterType}
+              onChange={(e) => setPdfFilterType(e.target.value as "all" | "free" | "paid" | "mine")}
+              className="min-h-[38px] rounded-xl border border-slate-800 bg-[#0B1324] px-2.5 text-xs text-slate-200"
+            >
+              <option value="all">All (Free & Paid)</option>
+              <option value="free">Free PDFs</option>
+              <option value="paid">Paid PDFs</option>
+              <option value="mine">My PDFs</option>
+            </select>
+          </div>
 
-          {filteredPdfs.map((pdf) => {
-            const authorized = canDownloadPdf(user, pdf);
-            const subName = publishedSubjects.find((s) => s.id === pdf.subjectId)?.name || "General";
+          {pdfAccessError && (
+            <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-300">
+              {pdfAccessError}
+            </div>
+          )}
 
-            return (
-              <div
-                key={pdf.id}
-                className="rounded-2xl border border-slate-800 bg-[#0B1324] p-4 space-y-2.5"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-300">
-                    {subName}
-                  </span>
-                  <span
-                    className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                      pdf.isFree ? "bg-emerald-500/15 text-emerald-400" : "bg-[#D4AF37]/15 text-[#D4AF37]"
-                    }`}
-                  >
-                    {pdf.isFree ? "Free PDF" : `₹${pdf.price}`}
-                  </span>
+          {filteredPdfs.length === 0 ? (
+            <div className="rounded-xl border border-slate-800 bg-[#0B1324] p-6 text-center text-xs text-slate-400">
+              No PDFs match your selected filters.
+            </div>
+          ) : (
+            filteredPdfs.map((pdf) => {
+              const owned = hasPdfEntitlement(pdf.id);
+              const authorized = pdf.isFree || owned || canDownloadPdf(user, pdf);
+              const examName = exams.find((e) => e.id === pdf.examId)?.name || "Exam";
+              const subName = publishedSubjects.find((s) => s.id === pdf.subjectId)?.name || "General";
+              const chName = publishedChapters.find((c) => c.id === pdf.chapterId)?.name;
+
+              return (
+                <div
+                  key={pdf.id}
+                  className="rounded-2xl border border-slate-800 bg-[#0B1324] p-4 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-300">
+                      {examName} • {subName}{chName ? ` • ${chName}` : ""}
+                    </span>
+                    <span
+                      className={`shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                        pdf.isFree
+                          ? "bg-emerald-500/15 text-emerald-400"
+                          : owned
+                          ? "bg-blue-500/15 text-blue-400"
+                          : "bg-[#D4AF37]/15 text-[#D4AF37]"
+                      }`}
+                    >
+                      {pdf.isFree ? "Free" : owned ? "Purchased" : `₹${pdf.price}`}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    {pdf.thumbnailUrl ? (
+                      <img
+                        src={pdf.thumbnailUrl}
+                        alt={pdf.title}
+                        className="h-12 w-12 shrink-0 rounded-lg object-cover border border-slate-700"
+                      />
+                    ) : (
+                      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-[#060D1A] border border-slate-800 text-[#D4AF37]">
+                        <FileText className="h-5 w-5" />
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-white">{pdf.title}</div>
+                      <p className="text-xs text-slate-400 line-clamp-2">{pdf.description}</p>
+                    </div>
+                  </div>
+
+                  {authorized ? (
+                    <button
+                      onClick={() => handleOpenAuthorizedPdf(pdf)}
+                      className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl bg-[#2563EB] text-xs font-semibold text-white"
+                    >
+                      <Download className="h-4 w-4" /> Open / Download PDF
+                    </button>
+                  ) : (
+                    <button
+                      onClick={user ? onGoToStore : onRequireLogin}
+                      className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-[#D4AF37]/40 bg-[#D4AF37]/10 text-xs font-semibold text-[#D4AF37]"
+                    >
+                      <Lock className="h-4 w-4" /> {user ? `Buy Now (₹${pdf.price})` : "Login to Buy PDF"}
+                    </button>
+                  )}
                 </div>
-                <div className="text-sm font-bold text-white">{pdf.title}</div>
-                <p className="text-xs text-slate-400">{pdf.description}</p>
-
-                {authorized ? (
-                  <a
-                    href={pdf.storagePath.startsWith("http") ? pdf.storagePath : "#"}
-                    target={pdf.storagePath.startsWith("http") ? "_blank" : undefined}
-                    rel="noopener noreferrer"
-                    onClick={(e) => {
-                      if (!pdf.storagePath.startsWith("http")) {
-                        e.preventDefault();
-                        setPreviewPdfTitle(pdf.title);
-                      }
-                    }}
-                    className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl bg-[#2563EB] text-xs font-semibold text-white"
-                  >
-                    <Download className="h-4 w-4" /> Preview / Download PDF
-                  </a>
-                ) : (
-                  <button
-                    onClick={user ? onGoToStore : onRequireLogin}
-                    className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-[#D4AF37]/40 bg-[#D4AF37]/10 text-xs font-semibold text-[#D4AF37]"
-                  >
-                    <Lock className="h-4 w-4" /> {user ? "Buy in Store to Download" : "Login to Access Paid PDF"}
-                  </button>
-                )}
-              </div>
-            );
-          })}
+              );
+            })
+          )}
 
           {previewPdfTitle && (
             <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-200">
-              Authorized Access Granted (Demo Signed URL): <strong>{previewPdfTitle}</strong>
+              Authorized Access Granted (Demo Mode): <strong>{previewPdfTitle}</strong>
               <button onClick={() => setPreviewPdfTitle(null)} className="ml-2 underline">
                 Close
               </button>

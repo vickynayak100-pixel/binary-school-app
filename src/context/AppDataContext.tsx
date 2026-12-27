@@ -1,10 +1,11 @@
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import {
   collection as fsCollection,
   deleteDoc,
   doc as fsDoc,
   getDocs,
   query,
+  serverTimestamp,
   setDoc,
   updateDoc,
   where,
@@ -34,6 +35,7 @@ import type {
   CartItem,
   Chapter,
   Course,
+  Entitlement,
   Exam,
   Lesson,
   MockTest,
@@ -67,6 +69,7 @@ interface PlatformState {
   orders: Order[];
   payments: PaymentRecord[];
   attempts: TestAttempt[];
+  entitlements: Entitlement[];
   settings: AppSettings;
 }
 
@@ -85,11 +88,15 @@ const DEFAULT_STATE: PlatformState = {
   orders: INITIAL_ORDERS,
   payments: INITIAL_PAYMENTS,
   attempts: INITIAL_ATTEMPTS,
-  settings: INITIAL_SETTINGS,
+  entitlements: [],
+  settings: { ...INITIAL_SETTINGS, maxPdfSizeMb: 25 },
 };
 
 interface AppDataContextValue extends PlatformState {
   cart: CartItem[];
+  loadingData: boolean;
+  dataError: string | null;
+  refreshData: () => Promise<void>;
   addToCart: (productId: string) => void;
   removeFromCart: (productId: string) => void;
   updateCartQty: (productId: string, qty: number) => void;
@@ -132,7 +139,8 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         orders: [],
         payments: [],
         attempts: [],
-        settings: INITIAL_SETTINGS,
+        entitlements: [],
+        settings: { ...INITIAL_SETTINGS, maxPdfSizeMb: 25 },
       };
     }
     try {
@@ -143,76 +151,86 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
   });
 
   const [cart, setCart] = useState<CartItem[]>([]);
+  const [loadingData, setLoadingData] = useState<boolean>(isFirebaseConfigured);
+  const [dataError, setDataError] = useState<string | null>(null);
 
-  // Load real Cloud Firestore data when Firebase is configured
-  useEffect(() => {
+  const refreshData = useCallback(async () => {
     if (!isFirebaseConfigured || !db) return;
-    let active = true;
+    setLoadingData(true);
+    setDataError(null);
+    const isAdm = authUser?.role === "admin";
+    const publicCols = [
+      "exams",
+      "courses",
+      "subjects",
+      "chapters",
+      "lessons",
+      "pdfs",
+      "tests",
+      "products",
+      "announcements",
+    ] as const;
 
-    async function loadFirestore() {
-      const isAdm = authUser?.role === "admin";
-      const publicCols = [
-        "exams",
-        "courses",
-        "subjects",
-        "chapters",
-        "lessons",
-        "pdfs",
-        "tests",
-        "products",
-        "announcements",
-      ] as const;
+    try {
+      const nextState: Partial<PlatformState> = {};
 
-      try {
-        const nextState: Partial<PlatformState> = {};
+      await Promise.all(
+        publicCols.map(async (colName) => {
+          const colRef = fsCollection(db!, colName);
+          const q = isAdm ? colRef : query(colRef, where("status", "==", "published"));
+          const snap = await getDocs(q);
+          (nextState as Record<string, unknown>)[colName] = snap.docs.map((d) => ({
+            id: d.id,
+            ...d.data(),
+          }));
+        })
+      );
 
-        await Promise.all(
-          publicCols.map(async (colName) => {
-            const colRef = fsCollection(db!, colName);
-            const q = isAdm ? colRef : query(colRef, where("status", "==", "published"));
-            const snap = await getDocs(q);
-            (nextState as Record<string, unknown>)[colName] = snap.docs.map((d) => ({
-              id: d.id,
-              ...d.data(),
-            }));
-          })
-        );
-
-        if (isAdm) {
-          const [qSnap, uSnap, oSnap, pSnap, aSnap] = await Promise.all([
-            getDocs(fsCollection(db!, "questions")),
-            getDocs(fsCollection(db!, "users")),
-            getDocs(fsCollection(db!, "orders")),
-            getDocs(fsCollection(db!, "payments")),
-            getDocs(fsCollection(db!, "testAttempts")),
-          ]);
-          nextState.questions = qSnap.docs.map((d) => ({ id: d.id, ...d.data() })) as Question[];
-          nextState.students = uSnap.docs.map((d) => d.data() as UserProfile);
-          nextState.orders = oSnap.docs.map((d) => ({ id: d.id, ...d.data() })) as Order[];
-          nextState.payments = pSnap.docs.map((d) => ({ id: d.id, ...d.data() })) as PaymentRecord[];
-          nextState.attempts = aSnap.docs.map((d) => ({ id: d.id, ...d.data() })) as TestAttempt[];
-        } else if (authUser) {
-          const [oSnap, aSnap] = await Promise.all([
-            getDocs(query(fsCollection(db!, "orders"), where("userId", "==", authUser.uid))),
-            getDocs(query(fsCollection(db!, "testAttempts"), where("userId", "==", authUser.uid))),
-          ]);
-          nextState.orders = oSnap.docs.map((d) => ({ id: d.id, ...d.data() })) as Order[];
-          nextState.attempts = aSnap.docs.map((d) => ({ id: d.id, ...d.data() })) as TestAttempt[];
-        }
-
-        if (active) {
-          setData((prev) => ({ ...prev, ...nextState }));
-        }
-      } catch (err) {
-        console.error("Firestore load error:", err);
+      if (isAdm) {
+        const [qSnap, uSnap, oSnap, pSnap, aSnap, eSnap] = await Promise.all([
+          getDocs(fsCollection(db!, "questions")),
+          getDocs(fsCollection(db!, "users")),
+          getDocs(fsCollection(db!, "orders")),
+          getDocs(fsCollection(db!, "payments")),
+          getDocs(fsCollection(db!, "testAttempts")),
+          getDocs(fsCollection(db!, "entitlements")),
+        ]);
+        nextState.questions = qSnap.docs.map((d) => ({ id: d.id, ...d.data() })) as Question[];
+        nextState.students = uSnap.docs.map((d) => d.data() as UserProfile);
+        nextState.orders = oSnap.docs.map((d) => ({ id: d.id, ...d.data() })) as Order[];
+        nextState.payments = pSnap.docs.map((d) => ({ id: d.id, ...d.data() })) as PaymentRecord[];
+        nextState.attempts = aSnap.docs.map((d) => ({ id: d.id, ...d.data() })) as TestAttempt[];
+        nextState.entitlements = eSnap.docs.map((d) => ({ id: d.id, ...d.data() })) as Entitlement[];
+      } else if (authUser) {
+        const [oSnap, aSnap, eSnap] = await Promise.all([
+          getDocs(query(fsCollection(db!, "orders"), where("userId", "==", authUser.uid))),
+          getDocs(query(fsCollection(db!, "testAttempts"), where("userId", "==", authUser.uid))),
+          getDocs(
+            query(
+              fsCollection(db!, "entitlements"),
+              where("userId", "==", authUser.uid),
+              where("status", "==", "active")
+            )
+          ),
+        ]);
+        nextState.orders = oSnap.docs.map((d) => ({ id: d.id, ...d.data() })) as Order[];
+        nextState.attempts = aSnap.docs.map((d) => ({ id: d.id, ...d.data() })) as TestAttempt[];
+        nextState.entitlements = eSnap.docs.map((d) => ({ id: d.id, ...d.data() })) as Entitlement[];
       }
-    }
 
-    loadFirestore();
-    return () => {
-      active = false;
-    };
+      setData((prev) => ({ ...prev, ...nextState }));
+    } catch (err) {
+      setDataError(err instanceof Error ? err.message : "Failed to load data from Firestore.");
+    } finally {
+      setLoadingData(false);
+    }
   }, [authUser]);
+
+  useEffect(() => {
+    if (isFirebaseConfigured && db) {
+      refreshData();
+    }
+  }, [refreshData]);
 
   useEffect(() => {
     if (!isFirebaseConfigured && authUser && authUser.role === "student") {
@@ -350,11 +368,22 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     collection: K,
     item: PlatformState[K] extends (infer U)[] ? U : never
   ) => {
-    const typedItem = item as unknown as { id: string };
+    const nowIso = new Date().toISOString();
+    const rawItem = item as unknown as Record<string, unknown>;
+    const typedItem = {
+      ...rawItem,
+      updatedAt: nowIso,
+      createdAt: (rawItem.createdAt as string) || nowIso,
+    } as unknown as { id: string };
+
     if (isFirebaseConfigured && db) {
-      setDoc(fsDoc(db, String(collection), typedItem.id), typedItem as Record<string, unknown>, {
-        merge: true,
-      }).catch(console.error);
+      setDoc(
+        fsDoc(db, String(collection), typedItem.id),
+        { ...typedItem, updatedAtServer: serverTimestamp() },
+        { merge: true }
+      ).catch((err) => {
+        setDataError(err instanceof Error ? err.message : "Failed to save to Firestore.");
+      });
     }
     setData((prev) => {
       const list = prev[collection] as unknown as { id: string }[];
@@ -368,7 +397,9 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const deleteItem = <K extends keyof PlatformState>(collection: K, id: string) => {
     if (isFirebaseConfigured && db) {
-      deleteDoc(fsDoc(db, String(collection), id)).catch(console.error);
+      deleteDoc(fsDoc(db, String(collection), id)).catch((err) => {
+        setDataError(err instanceof Error ? err.message : "Failed to delete from Firestore.");
+      });
     }
     setData((prev) => {
       const list = prev[collection] as unknown as { id: string }[];
@@ -405,6 +436,9 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       value={{
         ...data,
         cart,
+        loadingData,
+        dataError,
+        refreshData,
         addToCart,
         removeFromCart,
         updateCartQty,
