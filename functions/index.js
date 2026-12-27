@@ -94,9 +94,10 @@ exports.getAuthorizedPdfUrl = onCall(async (request) => {
 });
 
 /**
- * 2. Start Mock Test (validates entitlement & strips correct answers)
+ * 2. Start or Resume Mock Test (server-authoritative timer, max attempts, no answer keys)
  */
 exports.startMockTest = onCall(async (request) => {
+  const auth = requireAuth(request);
   const { testId } = request.data || {};
   if (!testId) throw new HttpsError("invalid-argument", "testId is required.");
 
@@ -104,19 +105,35 @@ exports.startMockTest = onCall(async (request) => {
   if (!testSnap.exists) throw new HttpsError("not-found", "Mock test not found.");
   const test = testSnap.data();
 
-  if (test.status !== "published" && request.auth?.token?.admin !== true) {
+  if (test.status !== "published" && auth.token.admin !== true) {
     throw new HttpsError("permission-denied", "Mock test is not published.");
   }
 
-  if (!test.isFree) {
-    const auth = requireAuth(request);
-    if (auth.token.admin !== true) {
-      const entitled = await hasActiveEntitlement(auth.uid, testId);
-      if (!entitled) {
-        throw new HttpsError("permission-denied", "Purchase required for this mock test.");
-      }
+  const nowMs = Date.now();
+  if (test.availableFrom && nowMs < Date.parse(test.availableFrom)) {
+    throw new HttpsError("failed-precondition", "Test availability window has not started yet.");
+  }
+  if (test.availableUntil && nowMs > Date.parse(test.availableUntil)) {
+    throw new HttpsError("failed-precondition", "Test availability window has ended.");
+  }
+
+  if (!test.isFree && auth.token.admin !== true) {
+    const entitled = await hasActiveEntitlement(auth.uid, testId);
+    if (!entitled) {
+      throw new HttpsError("permission-denied", "Purchase required for this mock test.");
     }
   }
+
+  // Check existing attempts for resume or maxAttempts
+  const prevAttemptsSnap = await db
+    .collection("testAttempts")
+    .where("userId", "==", auth.uid)
+    .where("testId", "==", testId)
+    .get();
+
+  const existingInProgress = prevAttemptsSnap.docs.find(
+    (d) => d.data().status === "IN_PROGRESS" && Date.parse(d.data().deadlineAt) > nowMs
+  );
 
   const qSnap = await db
     .collection("questions")
@@ -124,16 +141,104 @@ exports.startMockTest = onCall(async (request) => {
     .where("status", "==", "published")
     .get();
 
-  const questions = qSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-  return { test: { id: testSnap.id, ...test }, questions: sanitizeQuestionsForStudent(questions) };
+  let questions = qSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  if (questions.length === 0) {
+    throw new HttpsError("failed-precondition", "This mock test has no published questions.");
+  }
+
+  if (existingInProgress) {
+    const att = existingInProgress.data();
+    return {
+      attempt: att,
+      test: { id: testSnap.id, ...test },
+      questions: sanitizeQuestionsForStudent(questions),
+    };
+  }
+
+  const completedCount = prevAttemptsSnap.docs.filter((d) => d.data().status !== "IN_PROGRESS").length;
+  if (test.maxAttempts && Number(test.maxAttempts) > 0 && completedCount >= Number(test.maxAttempts)) {
+    throw new HttpsError("resource-exhausted", "Maximum attempts reached for this test.");
+  }
+
+  if (test.randomizeQuestions) {
+    questions = [...questions].sort(() => Math.random() - 0.5);
+  }
+
+  const durationMs = Number(test.durationMinutes || 15) * 60 * 1000;
+  const startedAt = new Date(nowMs).toISOString();
+  const deadlineAt = new Date(nowMs + durationMs).toISOString();
+  const attemptRef = db.collection("testAttempts").doc();
+
+  const attemptDoc = {
+    id: attemptRef.id,
+    userId: auth.uid,
+    testId,
+    examId: test.examId || null,
+    testTitle: test.title,
+    attemptNumber: prevAttemptsSnap.size + 1,
+    status: "IN_PROGRESS",
+    testVersionId: test.currentVersionId || "v1",
+    startedAt,
+    deadlineAt,
+    answers: {},
+    markedQuestionIds: [],
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+  };
+
+  await attemptRef.set(attemptDoc);
+  return {
+    attempt: attemptDoc,
+    test: { id: testSnap.id, ...test },
+    questions: sanitizeQuestionsForStudent(questions),
+  };
 });
 
 /**
- * 3. Submit Mock Test (official server-side grading)
+ * 2b. Save Individual Response (rejects late saves past server deadline)
+ */
+exports.saveAttemptResponse = onCall(async (request) => {
+  const auth = requireAuth(request);
+  const { attemptId, questionId, selectedOption, markedForReview } = request.data || {};
+  if (!attemptId || !questionId) {
+    throw new HttpsError("invalid-argument", "attemptId and questionId are required.");
+  }
+
+  const attemptRef = db.collection("testAttempts").doc(attemptId);
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(attemptRef);
+    if (!snap.exists) throw new HttpsError("not-found", "Attempt not found.");
+    const att = snap.data();
+
+    if (att.userId !== auth.uid) throw new HttpsError("permission-denied", "Ownership mismatch.");
+    if (att.status !== "IN_PROGRESS") throw new HttpsError("failed-precondition", "Attempt is already closed.");
+    if (Date.now() > Date.parse(att.deadlineAt) + 5000) {
+      throw new HttpsError("deadline-exceeded", "Test deadline has expired.");
+    }
+
+    const nextAnswers = { ...(att.answers || {}) };
+    if (selectedOption) nextAnswers[questionId] = selectedOption;
+    else delete nextAnswers[questionId];
+
+    const markedSet = new Set(att.markedQuestionIds || []);
+    if (markedForReview) markedSet.add(questionId);
+    else markedSet.delete(questionId);
+
+    tx.update(attemptRef, {
+      answers: nextAnswers,
+      markedQuestionIds: Array.from(markedSet),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+  });
+
+  return { saved: true };
+});
+
+/**
+ * 3. Submit Mock Test (idempotent official server-side grading)
  */
 exports.submitMockTest = onCall(async (request) => {
   const auth = requireAuth(request);
-  const { testId, answers } = request.data || {};
+  const { testId, attemptId, answers } = request.data || {};
   if (!testId) throw new HttpsError("invalid-argument", "testId is required.");
 
   const testSnap = await db.collection("tests").doc(testId).get();
@@ -147,6 +252,21 @@ exports.submitMockTest = onCall(async (request) => {
     }
   }
 
+  const attemptRef = attemptId
+    ? db.collection("testAttempts").doc(attemptId)
+    : db.collection("testAttempts").doc();
+
+  const existingSnap = attemptId ? await attemptRef.get() : null;
+  if (existingSnap && existingSnap.exists) {
+    const existing = existingSnap.data();
+    if (existing.userId !== auth.uid) {
+      throw new HttpsError("permission-denied", "Attempt ownership mismatch.");
+    }
+    if (existing.status === "SUBMITTED" || existing.status === "AUTO_SUBMITTED" || existing.status === "EVALUATED") {
+      return existing; // Idempotent: prevent duplicate evaluation
+    }
+  }
+
   const qSnap = await db
     .collection("questions")
     .where("testId", "==", testId)
@@ -154,24 +274,36 @@ exports.submitMockTest = onCall(async (request) => {
     .get();
   const questions = qSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
 
-  const graded = gradeMockTestAttempt(test, questions, answers || {});
-  const attemptRef = db.collection("testAttempts").doc();
+  const finalAnswers = existingSnap?.exists
+    ? { ...(existingSnap.data().answers || {}), ...(answers || {}) }
+    : answers || {};
+
+  const nowMs = Date.now();
+  const isExpired = existingSnap?.exists && nowMs > Date.parse(existingSnap.data().deadlineAt) + 5000;
+  const graded = gradeMockTestAttempt(test, questions, finalAnswers);
+
   const attemptRecord = {
     id: attemptRef.id,
     userId: auth.uid,
     testId,
+    examId: test.examId || null,
     testTitle: test.title,
+    status: isExpired ? "AUTO_SUBMITTED" : "EVALUATED",
     score: graded.score,
     totalMarks: graded.totalMarks,
+    percentage: graded.percentage,
+    accuracy: graded.accuracy,
+    passed: graded.passed,
     correctCount: graded.correctCount,
     wrongCount: graded.wrongCount,
     unansweredCount: graded.unansweredCount,
-    answers: answers || {},
-    submittedAt: admin.firestore.FieldValue.serverTimestamp(),
+    answers: finalAnswers,
+    solutions: graded.solutions,
+    submittedAt: new Date(nowMs).toISOString(),
   };
 
-  await attemptRef.set(attemptRecord);
-  return { ...attemptRecord, solutions: graded.solutions };
+  await attemptRef.set(attemptRecord, { merge: true });
+  return attemptRecord;
 });
 
 /**

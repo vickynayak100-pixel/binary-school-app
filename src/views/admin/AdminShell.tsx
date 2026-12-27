@@ -23,6 +23,7 @@ import { BrandLogo } from "../../components/BrandLogo";
 import { useAuth } from "../../context/AuthContext";
 import { AdminDashboard } from "./AdminDashboard";
 import { AdminEntityManager } from "./AdminEntityManager";
+import { AdminMockTests } from "./AdminMockTests";
 import { AdminOrders, AdminPayments, AdminSettings, AdminStudents } from "./AdminOperations";
 import { AdminQuestionBank } from "./AdminQuestionBank";
 
@@ -76,7 +77,7 @@ export const AdminShell: React.FC = () => {
       case "chapters": return <AdminEntityManager entity="chapters" />;
       case "lessons": return <AdminEntityManager entity="lessons" />;
       case "pdfs": return <AdminEntityManager entity="pdfs" />;
-      case "tests": return <AdminEntityManager entity="tests" />;
+      case "tests": return <AdminMockTests />;
       case "questions": return <AdminQuestionBank />;
       case "products": return <AdminEntityManager entity="products" />;
       case "orders": return <AdminOrders />;

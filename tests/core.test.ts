@@ -164,9 +164,9 @@ describe("Server-Side Mock Test Answer Protection & Grading", () => {
     expect(sanitized[0]).not.toHaveProperty("explanation");
   });
 
-  it("calculates official score with negative marking on the server", () => {
+  it("calculates official score with negative marking, accuracy, percentage, and passing status on the server", () => {
     const result = gradeMockTestAttempt(
-      { marksPerQuestion: 2, negativeMarking: 0.5 },
+      { marksPerQuestion: 2, negativeMarking: 0.5, unattemptedMarks: 0, passingPercentage: 40 },
       rawQuestions,
       { q1: "A", q2: "C" }
     );
@@ -174,6 +174,21 @@ describe("Server-Side Mock Test Answer Protection & Grading", () => {
     expect(result.wrongCount).toBe(1);
     expect(result.score).toBe(1.5);
     expect(result.totalMarks).toBe(4);
+    expect(result.percentage).toBe(37.5);
+    expect(result.accuracy).toBe(50);
+    expect(result.passed).toBe(false);
+  });
+
+  it("handles zero attempted answers safely without NaN", () => {
+    const result = gradeMockTestAttempt(
+      { marksPerQuestion: 2, negativeMarking: 0.5, unattemptedMarks: 0, passingPercentage: 40 },
+      rawQuestions,
+      {}
+    );
+    expect(result.score).toBe(0);
+    expect(result.accuracy).toBe(0);
+    expect(result.unansweredCount).toBe(2);
+    expect(result.passed).toBe(false);
   });
 });
 
@@ -247,17 +262,21 @@ describe("Checkout, Shipping & Idempotent Digital Access", () => {
   });
 });
 
-describe("Bulk MCQ CSV Importer", () => {
-  it("parses valid rows and skips duplicates", () => {
+describe("Bulk MCQ CSV Importer (14-Column RFC-4180)", () => {
+  it("parses quoted commas, multiline fields, 14 columns, and skips duplicates", () => {
     const csv = [
-      "questionText,optionA,optionB,optionC,optionD,correctOption,explanation,difficulty,tags",
-      '"What is 1+1 in binary?","1","10","11","0","B","1+1=2 which is 10 in binary.","Easy","Binary"',
-      '"What is 1+1 in binary?","1","10","11","0","B","Duplicate","Easy","Binary"',
+      "question,option_a,option_b,option_c,option_d,correct_option,explanation,exam,subject,chapter,topic,difficulty,marks,negative_marks",
+      '"Which data structure, commonly used in BFS, follows FIFO?","Stack","Queue","Tree","Graph","B","Queue follows First In First Out.","BPSC TRE","CS","Data Structures","Queue","Easy","2","0.5"',
+      '"Which data structure, commonly used in BFS, follows FIFO?","Stack","Queue","Tree","Graph","B","Duplicate","BPSC TRE","CS","Data Structures","Queue","Easy","2","0.5"',
+      '"Bad row","A","B","C","D","Z","Invalid option","BPSC TRE","CS","Data Structures","Queue","Easy","2","0.5"',
     ].join("\n");
 
     const res = parseMcqCsv(csv, []);
+    expect(res.totalRows).toBe(3);
     expect(res.validQuestions.length).toBe(1);
+    expect(res.validQuestions[0].positiveMarks).toBe(2);
+    expect(res.validQuestions[0].negativeMarks).toBe(0.5);
     expect(res.duplicatesSkipped).toBe(1);
-    expect(res.errors.length).toBe(0);
+    expect(res.rowErrors.length).toBe(1);
   });
 });

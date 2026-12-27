@@ -38,10 +38,24 @@ service cloud.firestore {
         && isAdmin();
     }
 
-    // Questions contain correctOption & explanation -> Admin only!
+    // Questions & privateAnswerKeys contain correctOption & explanation -> Admin only!
     // Students receive sanitized questions & official grading via Cloud Functions (startMockTest / submitMockTest)
     match /questions/{questionId} {
       allow read, write: if isAdmin();
+    }
+
+    match /privateAnswerKeys/{keyId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /mockTestVersions/{versionId} {
+      allow read: if isSignedIn() || isAdmin();
+      allow write: if isAdmin();
+    }
+
+    match /attemptResponses/{responseId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow write: if false; // Server-side Cloud Functions only
     }
 
     // Official test attempts: student reads own; writes via Cloud Functions only

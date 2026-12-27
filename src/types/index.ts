@@ -109,28 +109,62 @@ export interface Entitlement {
   grantedAt: string;
 }
 
+export type MockTestType =
+  | "Chapterwise Test"
+  | "Subjectwise Test"
+  | "Full-Length Mock Test"
+  | "Previous Year Practice"
+  | "Daily Practice Test"
+  | "Custom Test";
+
+export type TestDifficulty = "Easy" | "Moderate" | "Difficult" | "Mixed";
+
 export interface MockTest {
   id: string;
   title: string;
+  subtitle?: string;
+  description?: string;
   examId: string;
   subjectId?: string;
   chapterId?: string;
+  testType?: MockTestType;
+  difficulty?: TestDifficulty;
+  thumbnailUrl?: string;
+  questionCount?: number;
   durationMinutes: number;
   totalMarks: number;
   marksPerQuestion: number;
   negativeMarking: number;
+  unattemptedMarks?: number;
+  passingPercentage?: number;
+  maxAttempts?: number; // 0 or undefined = unlimited
+  randomizeQuestions?: boolean;
+  randomizeOptions?: boolean;
+  showResultImmediately?: boolean;
+  showCorrectAnswers?: boolean;
+  showExplanations?: boolean;
+  enableQuestionReview?: boolean;
+  resultReleaseAt?: string;
+  availableFrom?: string;
+  availableUntil?: string;
   isFree: boolean;
   price: number;
+  originalPrice?: number;
+  discountLabel?: string;
   instructions: string;
   status: PublishStatus;
+  currentVersionId?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface Question {
   id: string;
   testId?: string;
+  examId?: string;
   subjectId: string;
   chapterId?: string;
+  topic?: string;
   questionText: string;
   imageUrl?: string;
   optionA: string;
@@ -139,22 +173,56 @@ export interface Question {
   optionD: string;
   correctOption: "A" | "B" | "C" | "D";
   explanation: string;
-  difficulty: "Easy" | "Medium" | "Hard";
+  difficulty: "Easy" | "Medium" | "Hard" | "Moderate" | "Difficult";
+  positiveMarks?: number;
+  negativeMarks?: number;
   tags: string[];
   status: PublishStatus;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type AttemptStatus =
+  | "IN_PROGRESS"
+  | "SUBMITTED"
+  | "AUTO_SUBMITTED"
+  | "EXPIRED"
+  | "EVALUATED";
+
+export interface GradedSolution {
+  questionId: string;
+  chosenOption: "A" | "B" | "C" | "D" | null;
+  correctOption: "A" | "B" | "C" | "D";
+  explanation: string;
+  marksAwarded: number;
+  isCorrect: boolean;
 }
 
 export interface TestAttempt {
   id: string;
   userId: string;
+  userName?: string;
   testId: string;
+  examId?: string;
+  subjectId?: string;
   testTitle: string;
+  attemptNumber?: number;
+  status?: AttemptStatus;
+  testVersionId?: string;
+  startedAt?: string;
+  deadlineAt?: string;
+  timeUsedSeconds?: number;
   score: number;
   totalMarks: number;
+  percentage?: number;
+  accuracy?: number;
+  passed?: boolean;
   correctCount: number;
   wrongCount: number;
   unansweredCount: number;
+  markedQuestionIds?: string[];
   answers: Record<string, "A" | "B" | "C" | "D">;
+  solutions?: GradedSolution[];
   submittedAt: string;
 }
 
