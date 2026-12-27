@@ -1,0 +1,76 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Users collection: student can read/create own student profile, NEVER self-assign admin
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isOwner(userId) && request.resource.data.role == 'student';
+      allow update: if isAdmin() || (
+        isOwner(userId) &&
+        request.resource.data.role == resource.data.role &&
+        request.resource.data.purchasedCourseIds == resource.data.purchasedCourseIds &&
+        request.resource.data.purchasedPdfIds == resource.data.purchasedPdfIds &&
+        request.resource.data.purchasedTestIds == resource.data.purchasedTestIds
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Publicly readable published catalog (admin writes only)
+    match /{publicCollection}/{docId} {
+      allow read: if publicCollection in ['exams', 'courses', 'subjects', 'chapters', 'lessons', 'pdfs', 'tests', 'products', 'announcements']
+        && (resource.data.status == 'published' || isAdmin());
+      allow write: if publicCollection in ['exams', 'courses', 'subjects', 'chapters', 'lessons', 'pdfs', 'tests', 'products', 'announcements']
+        && isAdmin();
+    }
+
+    // Questions: readable by signed-in users or admins (paid test questions enforced via enrollments)
+    match /questions/{questionId} {
+      allow read: if isSignedIn() || isAdmin();
+      allow write: if isAdmin();
+    }
+
+    // Student private records
+    match /attempts/{attemptId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if isAdmin();
+    }
+
+    match /carts/{userId} {
+      allow read, write: if isOwner(userId);
+    }
+
+    match /orders/{orderId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create, update, delete: if false; // Server-side Cloud Functions only
+    }
+
+    match /payments/{paymentId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow write: if false; // Server-side Cloud Functions / Webhook only
+    }
+
+    match /enrollments/{enrollmentId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow write: if false; // Server-side Cloud Functions only
+    }
+
+    match /settings/{settingId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+  }
+}

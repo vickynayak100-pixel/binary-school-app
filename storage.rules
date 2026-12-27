@@ -1,0 +1,21 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isAdmin() {
+      return request.auth != null &&
+        firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    // Public assets (thumbnails, free sample PDFs)
+    match /public/{allPaths=**} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Private paid PDFs: NEVER expose via public URLs; served via signed URLs from Cloud Functions after purchase verification
+    match /private/pdfs/{pdfFile} {
+      allow read: if isAdmin();
+      allow write: if isAdmin();
+    }
+  }
+}
