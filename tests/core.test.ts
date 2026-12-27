@@ -1,3 +1,5 @@
+import crypto from "crypto";
+import { createRequire } from "module";
 import { describe, expect, it } from "vitest";
 import {
   canAccessAdminPanel,
@@ -13,6 +15,18 @@ import {
 } from "../src/lib/checkout";
 import { parseMcqCsv } from "../src/lib/csv";
 import type { Course, MockTest, PdfDocument, StoreProduct, UserProfile } from "../src/types";
+
+const require = createRequire(import.meta.url);
+const {
+  computeAuthoritativeAmountPaise,
+  verifyRazorpayPaymentSignature,
+  verifyRazorpayWebhookSignature,
+  shouldGrantEntitlement,
+} = require("../functions/lib/paymentLogic.js");
+const {
+  sanitizeQuestionsForStudent,
+  gradeMockTestAttempt,
+} = require("../functions/lib/testGrading.js");
 
 const studentUser: UserProfile = {
   uid: "stu-1",
@@ -59,6 +73,107 @@ describe("Role-Based Access & Authorization", () => {
     expect(canStartTest(studentUser, paidTest)).toBe(false);
     expect(requiresLoginForAction(null, "purchase")).toBe(true);
     expect(requiresLoginForAction(null, "browse_free")).toBe(false);
+  });
+});
+
+describe("Server-Side Razorpay Security & Entitlements", () => {
+  it("computes authoritative paise from Firestore product and rejects unpublished/zero-price items", () => {
+    expect(computeAuthoritativeAmountPaise({ status: "published", sellingPrice: 149 })).toBe(14900);
+    expect(() => computeAuthoritativeAmountPaise({ status: "draft", sellingPrice: 149 })).toThrow();
+    expect(() => computeAuthoritativeAmountPaise({ status: "published", sellingPrice: 0 })).toThrow();
+  });
+
+  it("verifies valid Razorpay payment signature and rejects tampered/invalid signatures", () => {
+    const secret = "rzp_test_secret_12345";
+    const orderId = "order_abc";
+    const paymentId = "pay_xyz";
+    const validSig = crypto
+      .createHmac("sha256", secret)
+      .update(`${orderId}|${paymentId}`)
+      .digest("hex");
+
+    expect(
+      verifyRazorpayPaymentSignature({
+        razorpayOrderId: orderId,
+        razorpayPaymentId: paymentId,
+        razorpaySignature: validSig,
+        keySecret: secret,
+      })
+    ).toBe(true);
+
+    expect(
+      verifyRazorpayPaymentSignature({
+        razorpayOrderId: orderId,
+        razorpayPaymentId: paymentId,
+        razorpaySignature: "tampered_signature_00000000000000000000000000000000000000000000000000",
+        keySecret: secret,
+      })
+    ).toBe(false);
+  });
+
+  it("verifies Razorpay webhook HMAC signature and rejects invalid webhook signatures", () => {
+    const webhookSecret = "whsec_test_98765";
+    const rawBody = JSON.stringify({ event: "payment.captured", payload: { payment: { entity: { id: "pay_1" } } } });
+    const validSig = crypto.createHmac("sha256", webhookSecret).update(rawBody).digest("hex");
+
+    expect(verifyRazorpayWebhookSignature({ rawBody, signature: validSig, webhookSecret })).toBe(true);
+    expect(verifyRazorpayWebhookSignature({ rawBody, signature: "invalid_sig", webhookSecret })).toBe(false);
+  });
+
+  it("prevents duplicate entitlement grants on duplicate callbacks/webhooks", () => {
+    const existing = [{ userId: "stu-1", resourceId: "pdf-03", status: "active" }];
+    expect(shouldGrantEntitlement(existing, "stu-1", "pdf-03")).toBe(false);
+    expect(shouldGrantEntitlement(existing, "stu-1", "pdf-04")).toBe(true);
+  });
+});
+
+describe("Server-Side Mock Test Answer Protection & Grading", () => {
+  const rawQuestions = [
+    {
+      id: "q1",
+      testId: "t1",
+      subjectId: "s1",
+      questionText: "Base of binary?",
+      optionA: "2",
+      optionB: "8",
+      optionC: "10",
+      optionD: "16",
+      correctOption: "A",
+      explanation: "Binary is base 2.",
+      difficulty: "Easy",
+    },
+    {
+      id: "q2",
+      testId: "t1",
+      subjectId: "s1",
+      questionText: "Base of octal?",
+      optionA: "2",
+      optionB: "8",
+      optionC: "10",
+      optionD: "16",
+      correctOption: "B",
+      explanation: "Octal is base 8.",
+      difficulty: "Easy",
+    },
+  ];
+
+  it("strips correctOption and explanation before sending questions to students", () => {
+    const sanitized = sanitizeQuestionsForStudent(rawQuestions);
+    expect(sanitized.length).toBe(2);
+    expect(sanitized[0]).not.toHaveProperty("correctOption");
+    expect(sanitized[0]).not.toHaveProperty("explanation");
+  });
+
+  it("calculates official score with negative marking on the server", () => {
+    const result = gradeMockTestAttempt(
+      { marksPerQuestion: 2, negativeMarking: 0.5 },
+      rawQuestions,
+      { q1: "A", q2: "C" }
+    );
+    expect(result.correctCount).toBe(1);
+    expect(result.wrongCount).toBe(1);
+    expect(result.score).toBe(1.5);
+    expect(result.totalMarks).toBe(4);
   });
 });
 

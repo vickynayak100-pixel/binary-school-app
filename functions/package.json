@@ -1,0 +1,13 @@
+{
+  "name": "binary-school-functions",
+  "description": "Server-side Firebase Cloud Functions for Binary School (Razorpay, Entitlements, PDF Delivery, Mock Test Grading)",
+  "engines": {
+    "node": "22"
+  },
+  "main": "index.js",
+  "dependencies": {
+    "firebase-admin": "^13.0.0",
+    "firebase-functions": "^6.0.0",
+    "razorpay": "^2.9.4"
+  }
+}

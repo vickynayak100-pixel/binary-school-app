@@ -5,30 +5,32 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    // Verified server-side admin role via Firebase Custom Claims
     function isAdmin() {
-      return isSignedIn() &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+      return isSignedIn() && request.auth.token.admin == true;
     }
 
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    // Users collection: student can read/create own student profile, NEVER self-assign admin
+    // Users: student can read/create own profile; cannot self-assign admin or modify entitlements
     match /users/{userId} {
       allow read: if isOwner(userId) || isAdmin();
-      allow create: if isOwner(userId) && request.resource.data.role == 'student';
+      allow create: if isOwner(userId)
+        && request.resource.data.uid == userId
+        && request.resource.data.role == 'student';
       allow update: if isAdmin() || (
-        isOwner(userId) &&
-        request.resource.data.role == resource.data.role &&
-        request.resource.data.purchasedCourseIds == resource.data.purchasedCourseIds &&
-        request.resource.data.purchasedPdfIds == resource.data.purchasedPdfIds &&
-        request.resource.data.purchasedTestIds == resource.data.purchasedTestIds
+        isOwner(userId)
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.purchasedCourseIds == resource.data.purchasedCourseIds
+        && request.resource.data.purchasedPdfIds == resource.data.purchasedPdfIds
+        && request.resource.data.purchasedTestIds == resource.data.purchasedTestIds
       );
       allow delete: if isAdmin();
     }
 
-    // Publicly readable published catalog (admin writes only)
+    // Published catalog collections (publicly readable only when published)
     match /{publicCollection}/{docId} {
       allow read: if publicCollection in ['exams', 'courses', 'subjects', 'chapters', 'lessons', 'pdfs', 'tests', 'products', 'announcements']
         && (resource.data.status == 'published' || isAdmin());
@@ -36,36 +38,39 @@ service cloud.firestore {
         && isAdmin();
     }
 
-    // Questions: readable by signed-in users or admins (paid test questions enforced via enrollments)
+    // Questions contain correctOption & explanation -> Admin only!
+    // Students receive sanitized questions & official grading via Cloud Functions (startMockTest / submitMockTest)
     match /questions/{questionId} {
-      allow read: if isSignedIn() || isAdmin();
-      allow write: if isAdmin();
+      allow read, write: if isAdmin();
     }
 
-    // Student private records
-    match /attempts/{attemptId} {
+    // Official test attempts: student reads own; writes via Cloud Functions only
+    match /testAttempts/{attemptId} {
       allow read: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
-      allow update, delete: if isAdmin();
+      allow write: if false;
     }
 
-    match /carts/{userId} {
-      allow read, write: if isOwner(userId);
+    // Entitlements: verified purchases (student reads own; backend Cloud Functions write only)
+    match /entitlements/{entitlementId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow write: if false;
     }
 
+    // Orders & Payments: student reads own; backend Cloud Functions write only
     match /orders/{orderId} {
       allow read: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow create, update, delete: if false; // Server-side Cloud Functions only
+      allow write: if false;
     }
 
     match /payments/{paymentId} {
       allow read: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow write: if false; // Server-side Cloud Functions / Webhook only
+      allow write: if false;
     }
 
-    match /enrollments/{enrollmentId} {
-      allow read: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow write: if false; // Server-side Cloud Functions only
+    // Audit Logs: Admin read only; backend writes only
+    match /auditLogs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false;
     }
 
     match /settings/{settingId} {

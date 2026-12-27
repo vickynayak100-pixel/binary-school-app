@@ -104,6 +104,13 @@ export const StoreView: React.FC<StoreViewProps> = ({ onRequireLogin }) => {
         <div className="space-y-3">
           {publishedProducts.map((p) => {
             const outOfStock = p.productType === "physical" && p.stockQuantity <= 0;
+            const alreadyOwned = Boolean(
+              user &&
+              p.linkedResourceId &&
+              (user.purchasedCourseIds.includes(p.linkedResourceId) ||
+                user.purchasedPdfIds.includes(p.linkedResourceId) ||
+                user.purchasedTestIds.includes(p.linkedResourceId))
+            );
             return (
               <div
                 key={p.id}
@@ -115,10 +122,10 @@ export const StoreView: React.FC<StoreViewProps> = ({ onRequireLogin }) => {
                   </span>
                   <span
                     className={`text-[11px] font-semibold ${
-                      outOfStock ? "text-red-400" : "text-emerald-400"
+                      alreadyOwned ? "text-blue-400" : outOfStock ? "text-red-400" : "text-emerald-400"
                     }`}
                   >
-                    {outOfStock ? "Out of Stock" : "In Stock"}
+                    {alreadyOwned ? "Owned" : outOfStock ? "Out of Stock" : "In Stock"}
                   </span>
                 </div>
 
@@ -133,25 +140,31 @@ export const StoreView: React.FC<StoreViewProps> = ({ onRequireLogin }) => {
                     )}
                   </div>
 
-                  <div className="flex gap-2">
-                    <button
-                      disabled={outOfStock}
-                      onClick={() => addToCart(p.id)}
-                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-700 px-3 text-xs font-semibold text-slate-200 hover:border-[#2563EB] disabled:opacity-40"
-                    >
-                      <ShoppingCart className="h-3.5 w-3.5" /> Add
-                    </button>
-                    <button
-                      disabled={outOfStock}
-                      onClick={() => {
-                        addToCart(p.id);
-                        setSubTab("cart");
-                      }}
-                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#2563EB] px-3.5 text-xs font-semibold text-white disabled:opacity-40"
-                    >
-                      Buy Now
-                    </button>
-                  </div>
+                  {alreadyOwned ? (
+                    <span className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-400">
+                      Already Purchased
+                    </span>
+                  ) : (
+                    <div className="flex gap-2">
+                      <button
+                        disabled={outOfStock}
+                        onClick={() => addToCart(p.id)}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-700 px-3 text-xs font-semibold text-slate-200 hover:border-[#2563EB] disabled:opacity-40"
+                      >
+                        <ShoppingCart className="h-3.5 w-3.5" /> Add
+                      </button>
+                      <button
+                        disabled={outOfStock}
+                        onClick={() => {
+                          addToCart(p.id);
+                          setSubTab("cart");
+                        }}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#2563EB] px-3.5 text-xs font-semibold text-white disabled:opacity-40"
+                      >
+                        Buy Now
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             );

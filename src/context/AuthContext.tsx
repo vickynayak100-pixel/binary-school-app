@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useState } from "react";
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
+  sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
@@ -41,7 +42,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     if (!isFirebaseConfigured || !auth || !db) {
-      // Demo Auth Session Persistence
       try {
         const saved = localStorage.getItem(DEMO_USER_STORAGE_KEY);
         if (saved) {
@@ -60,18 +60,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       try {
+        // Server-verified role from Firebase Custom Claims
+        const tokenResult = await fbUser.getIdTokenResult();
+        const isServerAdmin = tokenResult.claims.admin === true;
+
         const userRef = doc(db!, "users", fbUser.uid);
         const snap = await getDoc(userRef);
         if (snap.exists()) {
-          setUser(snap.data() as UserProfile);
+          const data = snap.data() as UserProfile;
+          setUser({ ...data, role: isServerAdmin ? "admin" : "student" });
         } else {
-          // Public registration ALWAYS creates a student role.
-          // Admin role must be assigned server-side / in Firestore by the owner.
           const newProfile: UserProfile = {
             uid: fbUser.uid,
             name: fbUser.displayName || "Student",
             email: fbUser.email || "",
-            role: "student",
+            role: isServerAdmin ? "admin" : "student",
             createdAt: new Date().toISOString(),
             purchasedCourseIds: [],
             purchasedPdfIds: [],
@@ -144,6 +147,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     const cred = await createUserWithEmailAndPassword(auth, email, password);
     await updateProfile(cred.user, { displayName: name });
+    await sendEmailVerification(cred.user).catch(() => {});
     const profile: UserProfile = {
       uid: cred.user.uid,
       name,

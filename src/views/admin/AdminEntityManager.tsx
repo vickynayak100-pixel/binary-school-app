@@ -211,19 +211,26 @@ export const AdminEntityManager: React.FC<{ entity: ManagedEntityType }> = ({ en
           {entity === "pdfs" && (
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-300">
-                Select PDF File (auto-fills storage path)
+                Select PDF File (uploads to Firebase Storage when configured)
               </label>
               <input
                 type="file"
                 accept="application/pdf"
-                onChange={(e) => {
+                onChange={async (e) => {
                   const file = e.target.files?.[0];
                   if (!file) return;
                   const folder = editingItem.isFree ? "public/pdfs" : "private/pdfs";
-                  setEditingItem({
-                    ...editingItem,
-                    storagePath: `${folder}/${file.name}`,
-                  });
+                  const path = `${folder}/${Date.now()}_${file.name}`;
+                  try {
+                    const { isFirebaseConfigured, storage } = await import("../../lib/firebase");
+                    if (isFirebaseConfigured && storage) {
+                      const { ref, uploadBytes } = await import("firebase/storage");
+                      await uploadBytes(ref(storage, path), file);
+                    }
+                    setEditingItem({ ...editingItem, storagePath: path });
+                  } catch (err) {
+                    setFormError(err instanceof Error ? err.message : "PDF upload failed.");
+                  }
                 }}
                 className="block w-full text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-[#2563EB] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white"
               />
