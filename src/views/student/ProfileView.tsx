@@ -8,8 +8,9 @@ interface ProfileViewProps {
 }
 
 export const ProfileView: React.FC<ProfileViewProps> = ({ onRequireLogin }) => {
-  const { user, logout, language, setLanguage } = useAuth();
+  const { user, isDemoMode, resendVerificationEmail, logout, language, setLanguage } = useAuth();
   const { courses, pdfs, attempts, orders } = useAppData();
+  const [verifyMsg, setVerifyMsg] = React.useState<string | null>(null);
 
   if (!user) {
     return (
@@ -46,6 +47,25 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ onRequireLogin }) => {
             <p className="text-xs text-slate-400">{user.email}</p>
           </div>
         </div>
+        {!isDemoMode && user.emailVerified === false && (
+          <div className="mt-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
+            Email not verified yet.{" "}
+            <button
+              onClick={async () => {
+                try {
+                  const msg = await resendVerificationEmail();
+                  setVerifyMsg(msg);
+                } catch (e) {
+                  setVerifyMsg(e instanceof Error ? e.message : "Could not send email.");
+                }
+              }}
+              className="font-semibold text-white underline"
+            >
+              Resend verification link
+            </button>
+            {verifyMsg && <div className="mt-1 text-emerald-300">{verifyMsg}</div>}
+          </div>
+        )}
       </div>
 
       {/* Stats */}

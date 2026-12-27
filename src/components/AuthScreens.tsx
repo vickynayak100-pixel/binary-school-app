@@ -1,9 +1,9 @@
 import React, { useState } from "react";
-import { ArrowLeft, Lock, Mail, ShieldCheck, User, UserCheck } from "lucide-react";
+import { ArrowLeft, Lock, Mail, ShieldAlert, ShieldCheck, User, UserCheck } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { BrandLogo } from "./BrandLogo";
 
-type AuthView = "welcome" | "login" | "register" | "forgot";
+type AuthView = "welcome" | "login" | "admin-login" | "register" | "forgot";
 
 export const SplashScreen: React.FC = () => (
   <div className="flex min-h-dvh flex-col items-center justify-center bg-[#060D1A] px-6 text-center">
@@ -24,6 +24,7 @@ export const AuthScreens: React.FC = () => {
   const {
     isDemoMode,
     loginWithEmail,
+    loginAsAdmin,
     registerStudent,
     loginWithGoogle,
     loginDemoRole,
@@ -53,6 +54,23 @@ export const AuthScreens: React.FC = () => {
       await loginWithEmail(email.trim(), password);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Login failed.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleAdminLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (!email.trim() || !password) {
+      setError("Please enter admin email and password.");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await loginAsAdmin(email.trim(), password);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Admin login failed.");
     } finally {
       setSubmitting(false);
     }
@@ -98,9 +116,20 @@ export const AuthScreens: React.FC = () => {
     }
   };
 
+  const handleGoogleLogin = async () => {
+    setError(null);
+    setSubmitting(true);
+    try {
+      await loginWithGoogle();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Google Sign-In failed.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
     <div className="mx-auto flex min-h-dvh max-w-md flex-col justify-between bg-[#060D1A] px-5 py-6 text-slate-100">
-      {/* Top Bar */}
       <div className="flex items-center justify-between">
         <BrandLogo />
         <button
@@ -111,13 +140,11 @@ export const AuthScreens: React.FC = () => {
         </button>
       </div>
 
-      {/* Center Content */}
       <div className="my-auto py-6">
         {isDemoMode && (
           <div className="mb-4 rounded-xl border border-[#D4AF37]/40 bg-[#D4AF37]/10 p-3 text-xs text-amber-200">
-            <strong className="font-semibold text-[#D4AF37]">Demo Environment Active:</strong>{" "}
-            Firebase credentials are not configured yet. Use Demo Preview below or configure{" "}
-            <code className="text-white">.env</code> for production auth.
+            <strong className="font-semibold text-[#D4AF37]">Firebase configuration required:</strong>{" "}
+            Real login/registration requires Firebase keys in <code className="text-white">.env</code>. You may use Preview Roles below for UI testing only.
           </div>
         )}
 
@@ -135,7 +162,7 @@ export const AuthScreens: React.FC = () => {
               <p className="mt-2 text-sm leading-relaxed text-slate-400">
                 {language === "hi"
                   ? "स्ट्रक्चर्ड कोर्सेस, वीडियो लेक्चर, PDF नोट्स, मॉक टेस्ट और स्टडी स्टोर एक ही ऐप में।"
-                  : "Structured courses, video lessons, bilingual PDF notes, timed mock tests, and study store in one unified platform."}
+                  : "Structured courses, video lessons, bilingual PDF notes, timed mock tests, and digital store in one unified platform."}
               </p>
 
               <div className="mt-6 space-y-2.5">
@@ -143,7 +170,7 @@ export const AuthScreens: React.FC = () => {
                   onClick={() => { setError(null); setView("login"); }}
                   className="flex min-h-[46px] w-full items-center justify-center rounded-xl bg-[#2563EB] px-4 text-sm font-semibold text-white hover:bg-blue-700"
                 >
-                  {language === "hi" ? "लॉगिन करें (Login)" : "Student / Admin Login"}
+                  {language === "hi" ? "छात्र लॉगिन (Student Login)" : "Student Login"}
                 </button>
                 <button
                   onClick={() => { setError(null); setView("register"); }}
@@ -152,8 +179,15 @@ export const AuthScreens: React.FC = () => {
                   {language === "hi" ? "नया छात्र रजिस्ट्रेशन" : "Create Student Account"}
                 </button>
                 <button
+                  onClick={() => { setError(null); setView("admin-login"); }}
+                  className="flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl border border-slate-800 bg-[#060D1A] px-4 text-xs font-semibold text-slate-300 hover:border-[#D4AF37]/50 hover:text-[#D4AF37]"
+                >
+                  <ShieldCheck className="h-4 w-4" />
+                  Admin Portal Login
+                </button>
+                <button
                   onClick={enterGuestMode}
-                  className="flex min-h-[42px] w-full items-center justify-center rounded-xl text-xs font-semibold text-[#D4AF37] hover:underline"
+                  className="flex min-h-[40px] w-full items-center justify-center rounded-xl text-xs font-semibold text-[#D4AF37] hover:underline"
                 >
                   {language === "hi" ? "बिना लॉगिन के देखें (Guest Mode) →" : "Browse Free Content as Guest →"}
                 </button>
@@ -163,7 +197,7 @@ export const AuthScreens: React.FC = () => {
             {isDemoMode && (
               <div className="rounded-2xl border border-slate-800 bg-[#0B1324] p-4">
                 <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  Preview Roles (Demo Only)
+                  Preview Roles (Demo Only — Not Real Auth)
                 </p>
                 <div className="grid grid-cols-2 gap-2.5">
                   <button
@@ -186,7 +220,7 @@ export const AuthScreens: React.FC = () => {
           </div>
         )}
 
-        {(view === "login" || view === "register" || view === "forgot") && (
+        {(view === "login" || view === "admin-login" || view === "register" || view === "forgot") && (
           <div className="rounded-2xl border border-slate-800 bg-[#0B1324] p-6">
             <button
               onClick={() => { setError(null); setMessage(null); setView("welcome"); }}
@@ -195,15 +229,18 @@ export const AuthScreens: React.FC = () => {
               <ArrowLeft className="h-4 w-4" /> Back
             </button>
 
-            <h2 className="text-xl font-bold text-white">
-              {view === "login" && "Sign In to Binary School"}
+            <h2 className="flex items-center gap-2 text-xl font-bold text-white">
+              {view === "admin-login" && <ShieldAlert className="h-5 w-5 text-[#D4AF37]" />}
+              {view === "login" && "Student Sign In"}
+              {view === "admin-login" && "Secure Admin Login"}
               {view === "register" && "Student Registration"}
               {view === "forgot" && "Reset Password"}
             </h2>
             <p className="mt-1 text-xs text-slate-400">
-              {view === "login" && "Students and authorized Admins sign in here."}
-              {view === "register" && "Public registration creates a Student account."}
-              {view === "forgot" && "Enter your email to receive a password reset link."}
+              {view === "login" && "Sign in to access your courses, mock tests, and purchases."}
+              {view === "admin-login" && "Restricted to server-verified Admins only. No public admin registration."}
+              {view === "register" && "Create a student account. Verification email will be sent automatically."}
+              {view === "forgot" && "Enter your registered email to receive a password reset link."}
             </p>
 
             {error && (
@@ -219,7 +256,13 @@ export const AuthScreens: React.FC = () => {
 
             <form
               onSubmit={
-                view === "login" ? handleLogin : view === "register" ? handleRegister : handleReset
+                view === "login"
+                  ? handleLogin
+                  : view === "admin-login"
+                  ? handleAdminLogin
+                  : view === "register"
+                  ? handleRegister
+                  : handleReset
               }
               className="mt-4 space-y-3.5"
             >
@@ -247,7 +290,7 @@ export const AuthScreens: React.FC = () => {
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="student@example.com"
+                    placeholder={view === "admin-login" ? "owner@binaryschool.in" : "student@example.com"}
                     className="min-h-[44px] w-full rounded-xl border border-slate-700 bg-[#060D1A] pl-9 pr-3 text-sm text-white focus:border-[#2563EB] focus:outline-none"
                   />
                 </div>
@@ -275,9 +318,11 @@ export const AuthScreens: React.FC = () => {
                 className="flex min-h-[46px] w-full items-center justify-center rounded-xl bg-[#2563EB] text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
               >
                 {submitting
-                  ? "Please wait..."
+                  ? "Verifying..."
                   : view === "login"
-                  ? "Sign In"
+                  ? "Sign In as Student"
+                  : view === "admin-login"
+                  ? "Verify & Open Admin Panel"
                   : view === "register"
                   ? "Create Student Account"
                   : "Send Reset Link"}
@@ -289,14 +334,14 @@ export const AuthScreens: React.FC = () => {
                 <div className="mt-3 flex items-center justify-between text-xs">
                   <button
                     type="button"
-                    onClick={() => setView("forgot")}
+                    onClick={() => { setError(null); setView("forgot"); }}
                     className="text-slate-400 hover:text-white"
                   >
                     Forgot password?
                   </button>
                   <button
                     type="button"
-                    onClick={() => setView("register")}
+                    onClick={() => { setError(null); setView("register"); }}
                     className="font-semibold text-blue-400 hover:underline"
                   >
                     Register as Student
@@ -311,8 +356,9 @@ export const AuthScreens: React.FC = () => {
 
                 <button
                   type="button"
-                  onClick={loginWithGoogle}
-                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-[#060D1A] text-xs font-semibold text-white hover:border-slate-500"
+                  disabled={submitting}
+                  onClick={handleGoogleLogin}
+                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-[#060D1A] text-xs font-semibold text-white hover:border-slate-500 disabled:opacity-50"
                 >
                   Continue with Google
                 </button>

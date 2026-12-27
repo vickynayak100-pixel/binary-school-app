@@ -15,6 +15,28 @@ import type { Language, UserProfile } from "../types";
 
 const DEMO_USER_STORAGE_KEY = "bs_demo_auth_user_v1";
 
+function mapFirebaseAuthError(err: unknown): string {
+  const code = (err as { code?: string })?.code || "";
+  switch (code) {
+    case "auth/invalid-credential":
+    case "auth/wrong-password":
+    case "auth/user-not-found":
+      return "Invalid email or password. Please try again.";
+    case "auth/email-already-in-use":
+      return "An account with this email already exists.";
+    case "auth/weak-password":
+      return "Password should be at least 6 characters.";
+    case "auth/invalid-email":
+      return "Please enter a valid email address.";
+    case "auth/too-many-requests":
+      return "Too many attempts. Please wait a few minutes and try again.";
+    case "auth/popup-closed-by-user":
+      return "Google sign-in was cancelled.";
+    default:
+      return err instanceof Error ? err.message : "Authentication failed.";
+  }
+}
+
 interface AuthContextValue {
   user: UserProfile | null;
   isGuest: boolean;
@@ -24,10 +46,12 @@ interface AuthContextValue {
   setLanguage: (lang: Language) => void;
   enterGuestMode: () => void;
   loginWithEmail: (email: string, password: string) => Promise<void>;
+  loginAsAdmin: (email: string, password: string) => Promise<void>;
   registerStudent: (name: string, email: string, password: string) => Promise<void>;
   loginWithGoogle: () => Promise<void>;
   loginDemoRole: (role: "student" | "admin") => void;
   resetPassword: (email: string) => Promise<string>;
+  resendVerificationEmail: () => Promise<string>;
   logout: () => Promise<void>;
   updateCurrentUser: (updater: (prev: UserProfile) => UserProfile) => void;
 }
@@ -60,7 +84,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       try {
-        // Server-verified role from Firebase Custom Claims
         const tokenResult = await fbUser.getIdTokenResult();
         const isServerAdmin = tokenResult.claims.admin === true;
 
@@ -68,12 +91,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const snap = await getDoc(userRef);
         if (snap.exists()) {
           const data = snap.data() as UserProfile;
-          setUser({ ...data, role: isServerAdmin ? "admin" : "student" });
+          setUser({
+            ...data,
+            emailVerified: fbUser.emailVerified,
+            role: isServerAdmin ? "admin" : "student",
+          });
         } else {
           const newProfile: UserProfile = {
             uid: fbUser.uid,
             name: fbUser.displayName || "Student",
             email: fbUser.email || "",
+            photoURL: fbUser.photoURL || "",
+            emailVerified: fbUser.emailVerified,
+            status: "active",
             role: isServerAdmin ? "admin" : "student",
             createdAt: new Date().toISOString(),
             purchasedCourseIds: [],
@@ -107,32 +137,50 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const loginWithEmail = async (email: string, password: string) => {
     if (!isFirebaseConfigured || !auth) {
-      const demoStudent: UserProfile = {
-        uid: "stu-demo-01",
-        name: email.split("@")[0] || "Student",
-        email,
-        role: "student",
-        createdAt: new Date().toISOString(),
-        purchasedCourseIds: [],
-        purchasedPdfIds: [],
-        purchasedTestIds: [],
-        completedLessonIds: ["les-01"],
-      };
-      setUser(demoStudent);
-      setIsGuest(false);
-      persistDemoUser(demoStudent);
-      return;
+      throw new Error("Firebase configuration required.");
     }
-    await signInWithEmailAndPassword(auth, email, password);
-    setIsGuest(false);
+    try {
+      await signInWithEmailAndPassword(auth, email, password);
+      setIsGuest(false);
+    } catch (err) {
+      throw new Error(mapFirebaseAuthError(err));
+    }
+  };
+
+  const loginAsAdmin = async (email: string, password: string) => {
+    if (!isFirebaseConfigured || !auth) {
+      throw new Error("Firebase configuration required.");
+    }
+    try {
+      const cred = await signInWithEmailAndPassword(auth, email, password);
+      const tokenResult = await cred.user.getIdTokenResult(true);
+      if (tokenResult.claims.admin !== true) {
+        await signOut(auth);
+        throw new Error("Access Denied: Admin privileges are required for this portal.");
+      }
+      setIsGuest(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.startsWith("Access Denied")) throw err;
+      throw new Error(mapFirebaseAuthError(err));
+    }
   };
 
   const registerStudent = async (name: string, email: string, password: string) => {
     if (!isFirebaseConfigured || !auth || !db) {
-      const newStudent: UserProfile = {
-        uid: `stu-${Date.now()}`,
+      throw new Error("Firebase configuration required.");
+    }
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, email, password);
+      await updateProfile(cred.user, { displayName: name });
+      await sendEmailVerification(cred.user).catch(() => {});
+      const profile: UserProfile = {
+        uid: cred.user.uid,
         name,
         email,
+        photoURL: cred.user.photoURL || "",
+        emailVerified: cred.user.emailVerified,
+        status: "active",
         role: "student",
         createdAt: new Date().toISOString(),
         purchasedCourseIds: [],
@@ -140,37 +188,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         purchasedTestIds: [],
         completedLessonIds: [],
       };
-      setUser(newStudent);
+      await setDoc(doc(db, "users", cred.user.uid), profile);
+      setUser(profile);
       setIsGuest(false);
-      persistDemoUser(newStudent);
-      return;
+    } catch (err) {
+      throw new Error(mapFirebaseAuthError(err));
     }
-    const cred = await createUserWithEmailAndPassword(auth, email, password);
-    await updateProfile(cred.user, { displayName: name });
-    await sendEmailVerification(cred.user).catch(() => {});
-    const profile: UserProfile = {
-      uid: cred.user.uid,
-      name,
-      email,
-      role: "student",
-      createdAt: new Date().toISOString(),
-      purchasedCourseIds: [],
-      purchasedPdfIds: [],
-      purchasedTestIds: [],
-      completedLessonIds: [],
-    };
-    await setDoc(doc(db, "users", cred.user.uid), profile);
-    setUser(profile);
-    setIsGuest(false);
   };
 
   const loginWithGoogle = async () => {
     if (!isFirebaseConfigured || !auth || !googleProvider) {
-      loginDemoRole("student");
-      return;
+      throw new Error("Firebase configuration required.");
     }
-    await signInWithPopup(auth, googleProvider);
-    setIsGuest(false);
+    try {
+      await signInWithPopup(auth, googleProvider);
+      setIsGuest(false);
+    } catch (err) {
+      throw new Error(mapFirebaseAuthError(err));
+    }
   };
 
   const loginDemoRole = (role: "student" | "admin") => {
@@ -180,6 +215,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             uid: "adm-demo-01",
             name: "Binary School Owner (Demo Admin)",
             email: "admin-preview@binaryschool.in",
+            status: "active",
             role: "admin",
             createdAt: "2026-12-01T08:00:00Z",
             purchasedCourseIds: [],
@@ -191,6 +227,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             uid: "stu-demo-01",
             name: "Aarav Kumar (Demo Student)",
             email: "student@binaryschool.in",
+            status: "active",
             role: "student",
             createdAt: "2026-12-15T10:00:00Z",
             purchasedCourseIds: [],
@@ -205,10 +242,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const resetPassword = async (email: string) => {
     if (!isFirebaseConfigured || !auth) {
-      return `Demo Mode: Password reset link simulated for ${email}.`;
+      throw new Error("Firebase configuration required.");
     }
-    await sendPasswordResetEmail(auth, email);
-    return `Password reset email sent to ${email}.`;
+    try {
+      await sendPasswordResetEmail(auth, email);
+      return `Password reset email sent to ${email}.`;
+    } catch (err) {
+      throw new Error(mapFirebaseAuthError(err));
+    }
+  };
+
+  const resendVerificationEmail = async () => {
+    if (!isFirebaseConfigured || !auth || !auth.currentUser) {
+      throw new Error("Firebase configuration required.");
+    }
+    await sendEmailVerification(auth.currentUser);
+    return `Verification email sent to ${auth.currentUser.email}.`;
   };
 
   const logout = async () => {
@@ -240,10 +289,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setLanguage,
         enterGuestMode,
         loginWithEmail,
+        loginAsAdmin,
         registerStudent,
         loginWithGoogle,
         loginDemoRole,
         resetPassword,
+        resendVerificationEmail,
         logout,
         updateCurrentUser,
       }}

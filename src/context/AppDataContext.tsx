@@ -1,5 +1,16 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 import {
+  collection as fsCollection,
+  deleteDoc,
+  doc as fsDoc,
+  getDocs,
+  query,
+  setDoc,
+  updateDoc,
+  where,
+} from "firebase/firestore";
+import { db, isFirebaseConfigured } from "../lib/firebase";
+import {
   INITIAL_ANNOUNCEMENTS,
   INITIAL_ATTEMPTS,
   INITIAL_CHAPTERS,
@@ -105,6 +116,25 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const { user: authUser, updateCurrentUser } = useAuth();
 
   const [data, setData] = useState<PlatformState>(() => {
+    if (isFirebaseConfigured) {
+      return {
+        exams: [],
+        courses: [],
+        subjects: [],
+        chapters: [],
+        lessons: [],
+        pdfs: [],
+        tests: [],
+        questions: [],
+        products: [],
+        announcements: [],
+        students: [],
+        orders: [],
+        payments: [],
+        attempts: [],
+        settings: INITIAL_SETTINGS,
+      };
+    }
     try {
       const saved = localStorage.getItem(DATA_STORAGE_KEY);
       if (saved) return { ...DEFAULT_STATE, ...JSON.parse(saved) };
@@ -114,8 +144,78 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const [cart, setCart] = useState<CartItem[]>([]);
 
+  // Load real Cloud Firestore data when Firebase is configured
   useEffect(() => {
-    if (authUser && authUser.role === "student") {
+    if (!isFirebaseConfigured || !db) return;
+    let active = true;
+
+    async function loadFirestore() {
+      const isAdm = authUser?.role === "admin";
+      const publicCols = [
+        "exams",
+        "courses",
+        "subjects",
+        "chapters",
+        "lessons",
+        "pdfs",
+        "tests",
+        "products",
+        "announcements",
+      ] as const;
+
+      try {
+        const nextState: Partial<PlatformState> = {};
+
+        await Promise.all(
+          publicCols.map(async (colName) => {
+            const colRef = fsCollection(db!, colName);
+            const q = isAdm ? colRef : query(colRef, where("status", "==", "published"));
+            const snap = await getDocs(q);
+            (nextState as Record<string, unknown>)[colName] = snap.docs.map((d) => ({
+              id: d.id,
+              ...d.data(),
+            }));
+          })
+        );
+
+        if (isAdm) {
+          const [qSnap, uSnap, oSnap, pSnap, aSnap] = await Promise.all([
+            getDocs(fsCollection(db!, "questions")),
+            getDocs(fsCollection(db!, "users")),
+            getDocs(fsCollection(db!, "orders")),
+            getDocs(fsCollection(db!, "payments")),
+            getDocs(fsCollection(db!, "testAttempts")),
+          ]);
+          nextState.questions = qSnap.docs.map((d) => ({ id: d.id, ...d.data() })) as Question[];
+          nextState.students = uSnap.docs.map((d) => d.data() as UserProfile);
+          nextState.orders = oSnap.docs.map((d) => ({ id: d.id, ...d.data() })) as Order[];
+          nextState.payments = pSnap.docs.map((d) => ({ id: d.id, ...d.data() })) as PaymentRecord[];
+          nextState.attempts = aSnap.docs.map((d) => ({ id: d.id, ...d.data() })) as TestAttempt[];
+        } else if (authUser) {
+          const [oSnap, aSnap] = await Promise.all([
+            getDocs(query(fsCollection(db!, "orders"), where("userId", "==", authUser.uid))),
+            getDocs(query(fsCollection(db!, "testAttempts"), where("userId", "==", authUser.uid))),
+          ]);
+          nextState.orders = oSnap.docs.map((d) => ({ id: d.id, ...d.data() })) as Order[];
+          nextState.attempts = aSnap.docs.map((d) => ({ id: d.id, ...d.data() })) as TestAttempt[];
+        }
+
+        if (active) {
+          setData((prev) => ({ ...prev, ...nextState }));
+        }
+      } catch (err) {
+        console.error("Firestore load error:", err);
+      }
+    }
+
+    loadFirestore();
+    return () => {
+      active = false;
+    };
+  }, [authUser]);
+
+  useEffect(() => {
+    if (!isFirebaseConfigured && authUser && authUser.role === "student") {
       setData((prev) => {
         if (prev.students.some((s) => s.uid === authUser.uid)) return prev;
         return { ...prev, students: [authUser, ...prev.students] };
@@ -124,6 +224,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [authUser]);
 
   useEffect(() => {
+    if (isFirebaseConfigured) return;
     try {
       localStorage.setItem(DATA_STORAGE_KEY, JSON.stringify(data));
     } catch {}
@@ -155,7 +256,11 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const markLessonComplete = (lessonId: string) => {
     updateCurrentUser((prev) => {
       if (prev.completedLessonIds.includes(lessonId)) return prev;
-      return { ...prev, completedLessonIds: [...prev.completedLessonIds, lessonId] };
+      const updatedIds = [...prev.completedLessonIds, lessonId];
+      if (isFirebaseConfigured && db) {
+        updateDoc(fsDoc(db, "users", prev.uid), { completedLessonIds: updatedIds }).catch(console.error);
+      }
+      return { ...prev, completedLessonIds: updatedIds };
     });
   };
 
@@ -245,9 +350,14 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     collection: K,
     item: PlatformState[K] extends (infer U)[] ? U : never
   ) => {
+    const typedItem = item as unknown as { id: string };
+    if (isFirebaseConfigured && db) {
+      setDoc(fsDoc(db, String(collection), typedItem.id), typedItem as Record<string, unknown>, {
+        merge: true,
+      }).catch(console.error);
+    }
     setData((prev) => {
       const list = prev[collection] as unknown as { id: string }[];
-      const typedItem = item as unknown as { id: string };
       const exists = list.some((x) => x.id === typedItem.id);
       const nextList = exists
         ? list.map((x) => (x.id === typedItem.id ? typedItem : x))
@@ -257,6 +367,9 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteItem = <K extends keyof PlatformState>(collection: K, id: string) => {
+    if (isFirebaseConfigured && db) {
+      deleteDoc(fsDoc(db, String(collection), id)).catch(console.error);
+    }
     setData((prev) => {
       const list = prev[collection] as unknown as { id: string }[];
       return { ...prev, [collection]: list.filter((x) => x.id !== id) };
@@ -264,6 +377,12 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const updateOrderStatus = (orderId: string, status: OrderStatus, trackingInfo?: string) => {
+    if (isFirebaseConfigured && db) {
+      updateDoc(fsDoc(db, "orders", orderId), {
+        status,
+        ...(trackingInfo !== undefined ? { trackingInfo } : {}),
+      }).catch(console.error);
+    }
     setData((prev) => ({
       ...prev,
       orders: prev.orders.map((o) =>

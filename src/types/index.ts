@@ -6,6 +6,9 @@ export interface UserProfile {
   uid: string;
   name: string;
   email: string;
+  photoURL?: string;
+  emailVerified?: boolean;
+  status?: "active" | "suspended";
   role: UserRole;
   createdAt: string;
   purchasedCourseIds: string[];
